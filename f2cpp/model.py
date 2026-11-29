@@ -779,6 +779,13 @@ class Program:
             for v in scope.values():
                 if v.base == "integer" and v.rank == 1:
                     v.fixed = "eigen" if id(v) in wrapped_comps else "vec"
+        forced = self.cfg["int_array_types"]    # [map.int_arrays] "type%component": in every run the same
+        for m in self.modules.values():
+            for t in m.types.values():
+                for n, v in t.comps.items():
+                    kind = forced.get(f"{t.name}%{n}")
+                    if kind and v.base == "integer" and v.rank == 1 and id(v) not in wrapped_comps:
+                        v.fixed = kind
         # arrays linked by argument passing / assignment get one type: a fixed one if the group has one
         # (std::vector first), else Eigen if one of them is used in Eigen operations
         parent = {}

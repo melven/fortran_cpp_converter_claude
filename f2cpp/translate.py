@@ -450,6 +450,23 @@ class Translator:
             return x.whole and self.storage(x.var) == "stdvec"
         return x.res_var is not None and self.storage(x.res_var) == "stdvec"
 
+    def int_conflict(self, x, v):
+        """review note: whole integer arrays of different types (std::vector / Eigen) are linked, a copy is made"""
+        w = x.var if x.whole else None
+        if w is None or not self.int_array(w):
+            return
+        kind = {True: "std::vector<int>", False: "Eigen::VectorXi"}
+
+        def label(u):
+            for m in self.prog.modules.values():
+                for t in m.types.values():
+                    if any(c is u for c in t.comps.values()):
+                        return f"{t.spelling or t.name}%{u.cname}"
+            p = next((p for p in self.scope_chain() if any(c is u for c in p.vars.values())), None)
+            return f"{p.cname}::{u.cname}" if p is not None else u.cname
+        self.note("int-array-conflict", f"{label(w)} ({kind[self.storage(w) == 'stdvec']}) and {label(v)} "
+                                        f"({kind[self.storage(v) == 'stdvec']}): copy; one type via [map.int_arrays]")
+
     def view(self, x):
         """Eigen view (Eigen::Map, no copy) of a std::vector<int>"""
         return X(f"{self.cfg['int_view']}({x.raw or x.code})", x.rank, x.base, 100, x.var, x.tname,
@@ -1276,6 +1293,7 @@ class Translator:
             code = self.matrix(x)
             if self.int_array(dv) and self.storage(dv) == "stdvec" and x.rank == 1 and \
                     (not self.int_std(x) or (x.var is not None and x.var.arr_n is not None and dv.arr_n is None)):
+                self.int_conflict(x, dv)
                 if dv.intent != "in":           # Eigen section / Map / std::array passed to std::vector<int>&
                     raise Untranslatable("int-array-argument")
                 code = f"std::vector<int>({code}.begin(), {code}.end())" if self.int_std(x) else \
@@ -1826,8 +1844,10 @@ class Translator:
             if self.storage(v) == "stdvec" and v.arr_n is not None and not self.int_std(rhs):
                 target = self.view(lhs).code                    # Eigen expression -> std::array (same size)
             elif self.storage(v) == "stdvec" and not self.int_std(rhs):
+                self.int_conflict(rhs, v)
                 code = f"{self.cfg['int_copy']}({code})"        # Eigen expression -> std::vector<int>
             elif self.storage(v) != "stdvec" and self.int_std(rhs):
+                self.int_conflict(rhs, v)
                 code = self.view(rhs).code                      # std::vector<int> -> Eigen
         if lhs.rank > 0 and v is not None and self.storage(v) in ("eigen", "vec3", "flat") and \
                 v.base != "character":

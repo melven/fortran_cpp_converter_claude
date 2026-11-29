@@ -55,6 +55,7 @@ reverse types / factories; `const_thing_mod` Fortran implementation used in C++;
 - `test_wrapped_constant_of_a_translated_type`, `test_wrapped_constants_of_unwrapped_companions`: `wrap_constants`.
 - `test_wrapped_owned_objects_in_arrays`, `test_wrapped_unlimited_polymorphic_state`: `wrap_owned`, `class(*)` through C++.
 - `test_int_arrays_same_for_translated_interface_and_wrapped`: `wrapped/grid_mod` + `grid_user_mod`, user identical for translated / `-I` / `-W` / `-w`.
+- `test_int_array_type_of_a_component_configured`: `[map.int_arrays]`, the same in all four modes, conflict note, errors.
 - `test_wrapped_listener`: listener (compiled, run, `nm` check of the Fortran objects).
 - `test_wrap_translate_guards`: `wrap_translate` (translated methods of wrapped classes).
 - `test_reverse_wrapped_types`: reverse types + factories; pure Fortran vs mixed build give identical output.

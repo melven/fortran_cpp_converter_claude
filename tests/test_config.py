@@ -132,6 +132,8 @@ scale.template = "{self}.scale({0});"
 [procedures]
 MySolver_type = {translate = true}
 residual_norm = {c_name = "rn"}
+[map.int_arrays]
+"MySolver_type%nothere" = "Eigen::VectorXi"
 """)
     c = config.load(str(tmp_path / "x.toml"), strict=True)
     src = os.path.join(CORPUS, "wrapped", "mysolver_mod.F90")
@@ -142,8 +144,9 @@ residual_norm = {c_name = "rn"}
     assert set(info) == {"config-unused:map.functions.no_such_fn", "config-unused:types.missing_type",
                          "config-unused:types.mysolver_type.accessors.nothere",
                          "config-unused:types.mysolver_type.bindings.gone",
-                         "config-wrong-kind:procedures.mysolver_type (a type)"}
-    assert "config: 5 entries not used by the files of this run" in report.summary()
+                         "config-wrong-kind:procedures.mysolver_type (a type)",
+                         "config-unused:map.int_arrays.mysolver_type%nothere"}
+    assert "config: 6 entries not used by the files of this run" in report.summary()
 
 
 def test_config_file_format(tmp_path):

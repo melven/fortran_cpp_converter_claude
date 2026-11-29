@@ -934,3 +934,34 @@ def test_int_arrays_same_for_translated_interface_and_wrapped(tmp_path):
     if shutil.which("g++") and os.path.isdir(EIGEN):
         for mode in ("t", "W"):
             cxx((str(tmp_path / mode),), "grid_user_mod")
+
+
+def test_int_array_type_of_a_component_configured(tmp_path):
+    """[map.int_arrays] "type%component" = "Eigen::VectorXi": the component is Eigen in every run (translated, -I,
+    -W, -w: the user is the same C++); linked arrays of the other type: copy with a review note"""
+    w = os.path.join(CORPUS, "wrapped")
+    lib, user = os.path.join(w, "grid_mod.F90"), os.path.join(w, "grid_user_mod.F90")
+    (tmp_path / "c.toml").write_text('[types.grid_type]\naccessors = ["idx", "n"]\n'
+                                     '[map.int_arrays]\n"grid_type%idx" = "Eigen::VectorXi"\n')
+    c = config.load([os.path.join(SUPPORT, "f2cpp.toml"), str(tmp_path / "c.toml")])
+    outs = {}
+    for mode, args in (("t", ([lib, user], {})), ("I", ([user], {"interface_only": [lib]})),
+                       ("W", ([user], {"wrap": [lib]})), ("w", ([user], {"wrapped_interface": [lib]}))):
+        translate(args[0], c, str(tmp_path / mode), **args[1])
+        outs[mode] = read((str(tmp_path / mode),), "grid_user_mod.cpp")
+    assert outs["t"] == outs["I"] == outs["W"] == outs["w"] and "g.idx()[1]" in outs["t"]
+    h, cpp = read((str(tmp_path / "t"),), "grid_mod.hpp"), read((str(tmp_path / "t"),), "grid_mod.cpp")
+    assert "Eigen::VectorXi idx_;" in h and "const Eigen::VectorXi& idx() const { return idx_; }" in h
+    assert "void setup(const std::vector<int>& idx);" in h
+    assert "idx_ = asEigen(idx);  // TODO(f2cpp): setup::idx (std::vector<int>) and grid_type%idx " \
+           "(Eigen::VectorXi): copy; one type via [map.int_arrays]" in cpp
+    if shutil.which("g++") and os.path.isdir(EIGEN):
+        for mode in ("t", "W"):
+            cxx((str(tmp_path / mode),), "grid_user_mod")
+        cxx((str(tmp_path / "t"),), "grid_mod")
+    # unsupported type / missing component: errors
+    for text, msg in (('"grid_type%idx" = "Eigen::ArrayXi"', "supported: std::vector<int>, Eigen::VectorXi"),
+                      ('"grid_type" = "Eigen::VectorXi"', 'expected "type%component"')):
+        (tmp_path / "e.toml").write_text("[map.int_arrays]\n" + text + "\n")
+        with pytest.raises(SystemExit, match=re.escape(msg)):
+            config.load(str(tmp_path / "e.toml"))
