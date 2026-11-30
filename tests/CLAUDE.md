@@ -33,7 +33,7 @@ reverse types / factories; `const_thing_mod` Fortran implementation used in C++;
 `model_base_mod` reverse constants and known sizes; `state_model_mod` `class(*)` both directions;
 `unwrap/blocks_mod` unwrapped multi-component type; `named/var_mod` named elements; `visibility_mod` private bindings;
 `sealed_mod` non_overridable; `checks_mod` negated check conditions; `log_mod` long log messages; `ifdef_mod` declarations next to `#if` regions; `dead_mod` assignments never read; `reverse/sealed_thing_mod` + `counter_mod` + `settings_mod` + `options_mod` `interop = "cpp"`, non_overridable, stored argument, C struct data (bind(C), helper); `reverse/fn_factory_mod` +
-`dict_mod` + `node_mod` factory methods as functions, expanded argument, Fortran-only base; `reverse/picker_mod` integer arrays of a bidirectional type; `reverse/step_counter_mod` + `tracker_mod` stored / temporary argument of a derived wrapped type; `reverse/model_mod` stored argument of a default binding; `wrapped/grid_mod` + `grid_user_mod` integer arrays in an interface.
+`dict_mod` + `node_mod` factory methods as functions, expanded argument, Fortran-only base; `reverse/picker_mod` integer arrays of a bidirectional type; `reverse/step_counter_mod` + `tracker_mod` stored / temporary argument of a derived wrapped type; `reverse/model_mod` stored argument of a default binding; `wrapped/grid_mod` + `grid_user_mod` integer arrays in an interface; `wrapped/zero_size_mod` zero-size arrays from C.
 
 ## Tests (one line each)
 
@@ -56,6 +56,7 @@ reverse types / factories; `const_thing_mod` Fortran implementation used in C++;
 - `test_wrapped_owned_objects_in_arrays`, `test_wrapped_unlimited_polymorphic_state`: `wrap_owned`, `class(*)` through C++.
 - `test_int_arrays_same_for_translated_interface_and_wrapped`: `wrapped/grid_mod` + `grid_user_mod`, user identical for translated / `-I` / `-W` / `-w`.
 - `test_int_array_type_of_a_component_configured`: `[map.int_arrays]`, the same in all four modes, conflict note, errors.
+- `test_wrapped_zero_size_arrays_from_c`: `wrapped/zero_size_mod`, null pointers for zero-size arrays (empty target, shape kept), `-fcheck=all`, valgrind.
 - `test_wrapped_listener`: listener (compiled, run, `nm` check of the Fortran objects).
 - `test_wrap_translate_guards`: `wrap_translate` (translated methods of wrapped classes).
 - `test_reverse_wrapped_types`: reverse types + factories; pure Fortran vs mixed build give identical output.

@@ -335,7 +335,7 @@ LinearThingFactory_type.instance = "linear"    # translated factories: global in
   `create_Thing_C_from_Fortran(fthing, cthing, ierr)` (`fthing`: `AbstractThingWrapper_type` with
   `class(AbstractThing_type), pointer :: ptr`; `cthing` intent(out), stored by the caller) sets the function
   pointers to the private `bind(C, name="")` routines `wrap_<method>` (arrays of known size: pointer views
-  `x_f => x(1:this_c%n)`; positional actual arguments; with the macro include:
+  `x_f => x(1:this_c%n)`, for size 0 a local zero-size target (C may pass null pointers); positional actual arguments; with the macro include:
   `PROJECT_CHK_IERR(call wrapper%ptr%f(..., ierr), ierr)`, also for the calls of forward-wrapped methods,
   and `PROJECT_ASSERT(.false., ierr)` as the error statement of generated Fortran
   (wrong object type, wrong `class(*)` data; default `ierr = -1` + `return`); no global symbol; plain `bind(C)`

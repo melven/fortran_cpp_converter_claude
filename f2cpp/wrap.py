@@ -18,7 +18,7 @@ from fparser.two import Fortran2003 as F
 from .emit import ModuleEmitter, BANNER, squeeze, strip_blank, today
 from .model import cls, lname, items_of
 from .translate import TODO, Untranslatable, FORTRAN_SEPARATORS
-from .reverse import ReverseMixin
+from .reverse import ReverseMixin, empty_target
 from .config import subst
 
 
@@ -759,12 +759,15 @@ class WrapEmitter(ReverseMixin, ModuleEmitter):
                 elif v.rank == 1:                 # a pointer view of the Fortran kind (= C kind) and size
                     decls.append(f"{self.f_type(v)}, intent({intent}), target :: {a}(*)")
                     decls.append(f"{self.fortran_decl(v)}, pointer, contiguous :: {a}_f(:)")
-                    pre.append(f"{a}_f => {a}(1:{dims[0]})")
+                    empty = empty_target(v, self.f_type(v), decls)
+                    pre += [f"{a}_f => {empty}", f"if ({dims[0]} > 0) {a}_f => {a}(1:{dims[0]})"]
                     call.append(f"{a}={a}_f")
                 else:
                     decls.append(f"{self.f_type(v)}, intent({intent}), target :: {a}(*)")
                     decls.append(f"{self.fortran_decl(v)}, pointer, contiguous :: {a}_2d(:, :)")   # Fortran kind
-                    pre.append(f"{a}_2d(1:{dims[0]}, 1:{dims[1]}) => {a}(1:({dims[0]}) * ({dims[1]}))")
+                    empty, n = empty_target(v, self.f_type(v), decls), f"({dims[0]}) * ({dims[1]})"
+                    pre += [f"{a}_2d(1:{dims[0]}, 1:{dims[1]}) => {empty}",       # zero-size, the shape kept
+                            f"if ({n} > 0) {a}_2d(1:{dims[0]}, 1:{dims[1]}) => {a}(1:{n})"]
                     call.append(f"{a}={a}_2d")
                 # C++: the C interface has no sizes -> out arrays get the size of the Fortran check,
                 # the others are checked before the call (the binding would read / write past the end)

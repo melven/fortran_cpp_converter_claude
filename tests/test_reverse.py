@@ -200,7 +200,8 @@ def test_reverse_type_fortran_implementation_in_cpp(tmp_path):
     assert "  other_.evaluate(&other_, x.data(), static_cast<int>(x.size()), y.data(), static_cast<int>(y.size()), &ierr);" in cpp
     # no binding label (no global symbol): only the target of a function pointer
     assert "  subroutine wrap_evaluate(this, x, x_n, y, y_n, ierr) bind(C, name=\"\")\n" in b and "wrap_evaluate" not in h
-    assert "    call c_f_pointer(this_c%userData, wrapper)\n    call wrapper%ptr%evaluate(x, y, ierr_f)" in b
+    assert "    call c_f_pointer(this_c%userData, wrapper)\n    x_f => empty_real\n    if (x_n > 0) x_f => x(1:x_n)\n    y_f => empty_real\n" \
+           "    if (y_n > 0) y_f => y(1:y_n)\n    call wrapper%ptr%evaluate(x_f, y_f, ierr_f)" in b
     assert "  subroutine create_Thing_C_from_Fortran(fthing, cthing, ierr)\n" \
            "    type(AbstractThingWrapper_type), target, intent(in) :: fthing\n" \
            "    type(AbstractThing_c), intent(out) :: cthing\n" in b
@@ -323,7 +324,7 @@ def test_reverse_type_constants(tmp_path):
     # wrap_<method>: pointer views (sizes: constants of the struct), positional arguments, PROJECT_CHK_IERR
     assert "  !" + "=" * 80 + "\n  !> check_convergence of a Fortran implementation" in b
     assert "    real(C_REAL), intent(in), target :: state(*)\n" in b and "    real, pointer, contiguous :: state_f(:)\n" in b
-    assert "    state_f => state(1:this_c%stateSize)\n" in b
+    assert "    state_f => empty_real\n    if (this_c%stateSize > 0) state_f => state(1:this_c%stateSize)\n" in b
     sep = "    !" + "-" * 70 + "\n"                 # after the dummies and after the locals
     assert "    integer(C_INT), intent(out) :: ierr\n" + sep + "    type(Thing_c), pointer :: this_c\n" in b
     assert "    logical :: needAnotherIteration_f\n" + sep + "    call c_f_pointer(this, this_c)\n" in b

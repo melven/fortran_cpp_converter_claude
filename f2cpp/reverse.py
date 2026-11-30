@@ -1194,7 +1194,9 @@ class ReverseMixin:
                     dummies.append(a)
                     decls.append(f"{self.f_type(v)}, intent({intent}), target :: {a}(*)")
                     locals_.append(f"{self.fortran_decl(v)}, pointer, contiguous :: {a}_f(:)")   # Fortran kind (= C kind)
-                    pre.append(f"{a}_f => {a}(1:{known[0].replace('obj%', 'this_c%')})")   # constants in the struct
+                    size = known[0].replace("obj%", "this_c%")          # constants in the struct
+                    empty = empty_target(v, self.f_type(v), locals_)
+                    pre += [f"{a}_f => {empty}", f"if ({size} > 0) {a}_f => {a}(1:{size})"]
                     call[key] = f"{a}_f"
                     cpp_pre += [f"{cn}.resize({n});"] if intent == "out" else \
                         [f"if( {cn}.size() != {n} )", "  throw std::invalid_argument(\"" +
@@ -1203,8 +1205,11 @@ class ReverseMixin:
                 else:
                     dummies += [a, f"{a}_n"]
                     sizes.append(f"integer(C_INT), value :: {a}_n")
-                    decls.append(f"{self.f_type(v)}, intent({intent}) :: {a}({a}_n)")
-                    call[key] = a
+                    decls.append(f"{self.f_type(v)}, intent({intent}), target :: {a}(*)")
+                    locals_.append(f"{self.fortran_decl(v)}, pointer, contiguous :: {a}_f(:)")
+                    empty = empty_target(v, self.f_type(v), locals_)
+                    pre += [f"{a}_f => {empty}", f"if ({a}_n > 0) {a}_f => {a}(1:{a}_n)"]
+                    call[key] = f"{a}_f"
                     cpp_args += [f"{cn}.data()", f"static_cast<int>({cn}.size())"]
             elif v.base == "type" and v.tname == "*" and not v.rank and \
                     (intent == "out" and v.has("allocatable") or intent == "in"):     # Fortran data for C++
@@ -1294,3 +1299,13 @@ class ReverseMixin:
         if sp.lower().startswith(pre.lower() + "_"):
             return f"{sp[:len(pre) + 1]}c_wrapper_{sp[len(pre) + 1:]}"
         return f"{pre}_c_wrapper_{sp}"
+
+
+def empty_target(v, ftype, decls):
+    """name of the zero-size target for arrays of v's type (declared once in decls): C callers may pass null pointers
+    for zero-size arrays, a pointer to x(1:0) would be built from that address"""
+    name = f"empty_{v.base}"
+    decl = f"{ftype}, target :: {name}(0)      ! C callers may pass null pointers for zero-size arrays"
+    if decl not in decls:
+        decls.append(decl)
+    return name
