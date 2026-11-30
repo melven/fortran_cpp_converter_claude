@@ -27,7 +27,7 @@ contains
     class(Model_type), intent(inout) :: this
     type(StepCounter_type), pointer, intent(in) :: counter     !< counter (the caller owns it)
     this%counter => counter
-    call this%counter%step()
+    call counter%step()                           ! the dummy after the pointer assignment: the component in C++
   end subroutine setup
 
   !> steps the kept counter

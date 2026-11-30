@@ -150,6 +150,7 @@ class Translator:
         self.dead = set()          # id of assignments whose value is never read (emit.dead_assignments): dropped
         self.dead_kept = set()     # the same with possible side effects: kept, review note
         self.dead_lines = set()    # source lines of removed assignments (their trailing comments are dropped)
+        self.moved = {}            # id(stored dummy) -> X of the component it was moved into
         self.loop_decl = set()     # ... declared in the for statement
         self.body_decl = {}        # id(assignment) -> variable declared there (loop body, emit.loop_body_decl)
         self.shift = {}            # loop variable -> offset: Fortran value = C++ value + offset
@@ -529,6 +530,8 @@ class Translator:
         if local is None and n in self.cfg["constant_map"]:        # local names hide the mapping
             return X(self.cfg["constant_map"][n])
         v = self.lookup(n)
+        if v is not None and id(v) in self.moved:   # stored argument after its move: the component keeping it
+            return self.moved[id(v)]
         if v is not None and v.named_elements:  # the whole array: braced list of the element variables
             k = self.named_count(v)
             lst = self.cfg["named_element_lists"].get(v.tname, "")
@@ -1952,6 +1955,8 @@ class Translator:
                 if not rhs.var.stored:
                     self.note("pointer", "ownership is transferred (Fortran: both pointers refer to the object)")
                 self.emit(ind, f"{name} = std::move({rhs.raw or rhs.code});")
+                if rhs.var.stored and rhs.var.is_dummy:     # later uses of the dummy: the component
+                    self.moved[id(rhs.var)] = lhs
                 return
             raise Untranslatable("pointer-assignment:owned=>target")
         if lhs.var is not None and self.storage(lhs.var) != "ptr":

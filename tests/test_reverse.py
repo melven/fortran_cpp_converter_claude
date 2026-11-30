@@ -1076,7 +1076,7 @@ def test_reverse_stored_argument_of_a_default_binding(tmp_path):
     assert "  virtual void setup(std::unique_ptr<StepCounter> counter);" in hpp
     assert "protected:\n  std::unique_ptr<StepCounter> counter;  //!< kept counter (owned wrapper in C++)" in hpp
     assert "void Model::setup(std::unique_ptr<StepCounter> counter)\n{\n  this->counter = std::move(counter);\n" \
-           "  this->counter->step();\n}" in cpp
+           "  this->counter->step();  // the dummy after the pointer assignment: the component in C++\n}" in cpp
     assert "    this%c%setup_counter = project_Counter_setup(counter)      ! kept by the C++ object" in b
     assert "TODO" not in b and "TODO" not in cpp.split("void Model::setup(")[1]
     if not (shutil.which("gfortran") and shutil.which("g++") and os.path.isdir(EIGEN)):
