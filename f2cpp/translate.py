@@ -726,8 +726,8 @@ class Translator:
     def own_member(self, owner, td, n, on_this):
         """component n with accessors, used in a method of the class declaring it (or a derived one): the data
         member itself, if that class is translated in this run (not wrapped, not an existing C++ class)"""
-        return owner is not None and on_this and self.in_class_of(td, n) and \
-            owner.module.name in getattr(self.prog, "translated", ()) and owner.name not in self.cfg["type_map"]
+        return owner is not None and on_this and self.in_class_of(td, n) and owner.name not in self.cfg["type_map"] and \
+            (owner.module.name in getattr(self.prog, "translated", ()) or getattr(owner.comps.get(n), "stored", False))
 
     def in_class_of(self, td, n):
         """the current method belongs to the type that declares component n of td or to a type derived from it"""

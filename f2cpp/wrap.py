@@ -1810,11 +1810,14 @@ def register_accessors(prog, wrapped):
                 prog.implicit_accessors.add(t.name)
             listed = listed or {"*": (None, "ref")}
             acc = {}
-            if t.name in reverse:               # implemented in C++: only the constants (also inherited ones)
-                listed = {}
+            if t.name in reverse:               # implemented in C++: the constants (also inherited ones) and the
+                listed = {n: e for n, e in listed.items() if getattr(t.comps.get(n), "stored", False)}  # stored
             for v in t.comps.values():
                 ent = listed.get(v.name) or listed.get("*")
-                if ent is not None and comp_public(t, v) and v.name not in consts:
+                if ent is not None and (comp_public(t, v) or v.stored) and v.name not in consts:
+                    if v.stored and ent[1] == "set":
+                        raise SystemExit(f"f2cpp: [types.{t.name}] accessors: {v.name} keeps a stored argument: "
+                                         "get or ref (it is set by its binding)")
                     acc[v.name] = (ent[0], "set" if v.base == "logical" and ent[1] == "ref" else ent[1])
             for n in consts:
                 acc[n] = ((listed.get(n) or (None,))[0], "get")

@@ -910,13 +910,28 @@ class ReverseMixin:
             hpp.emit(1, f"{ctype.get(k) or tr.cpp_type(v)} {v.cname}() const;")
         self.pure_virtuals(hpp, all_methods)
         holders = [v for v in lt.comps.values() if v.stored]   # components keeping stored arguments (translated defaults)
-        if holders:
+        acc = self.cfg["accessors"].get(lt.name, {})
+        docs = self.component_docs(lt)
+        for v in holders:                       # accessors: the object (not the std::unique_ptr), the member private
+            if v.name not in acc:
+                continue
+            get, mode = acc[v.name][0] or subst(self.cfg["member_getter_name"], name=v.cname), acc[v.name][1]
+            snip = {"type": self.prog.type_name(v.tname, self.mod), "name": get,
+                    "member": "*" + subst(self.cfg["member_name"], name=v.cname)}
+            doc = " ".join(docs.get(v.name, [])) or f"the kept {v.cname}"
+            hpp.emit(0, "")
+            if mode == "ref":
+                hpp.emit(1, f"{self.cfg['doxygen']} {doc}")
+                hpp.emit(1, subst(self.cfg["member_reference"], **snip))
+            hpp.emit(1, f"{self.cfg['doxygen']} {doc}" + (" (const version)" if mode == "ref" else ""))
+            hpp.emit(1, subst(self.cfg["member_getter_ref"], **snip))
+        if [v for v in holders if v.name not in acc]:
             hpp.emit(0, "")
             hpp.emit(0, "protected:")
-            docs = self.component_docs(lt)
             for v in holders:
-                doc = " ".join(docs.get(v.name, [])) or f"the kept {v.cname} (owned wrapper)"
-                hpp.emit(1, f"{tr.cpp_type(v)} {v.cname};  //!< {doc}")
+                if v.name not in acc:
+                    doc = " ".join(docs.get(v.name, [])) or f"the kept {v.cname} (owned wrapper)"
+                    hpp.emit(1, f"{tr.cpp_type(v)} {v.cname};  //!< {doc}")
         hpp.emit(0, "")
         hpp.emit(0, "private:")
         for bd, _, m in live:
@@ -926,6 +941,10 @@ class ReverseMixin:
             hpp.emit(1, "//! internal wrapper for the destruction (the object is owned by the caller)")
             hpp.emit(1, f"static void destroy_wrapper({ht}* self) noexcept;")
         hpp.emit(1, f"std::unique_ptr<{ht}> c_;  //!< the C struct of this object")
+        for v in holders:                       # with accessors: private
+            if v.name in acc:
+                doc = " ".join(docs.get(v.name, [])) or f"the kept {v.cname} (owned wrapper)"
+                hpp.emit(1, f"{tr.cpp_type(v)} {subst(self.cfg['member_name'], name=v.cname)};  //!< {doc}")
         for v in strings:
             hpp.emit(1, f"std::string {v.cname}_;  //!< constant {v.cname} (the C struct points to it)")
         if factory is not None:

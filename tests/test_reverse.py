@@ -1065,18 +1065,30 @@ int main()
 
 def test_reverse_stored_argument_of_a_default_binding(tmp_path):
     """stored argument of a binding with a Fortran default implementation (2-stage setup): the translated default
-    takes std::unique_ptr and moves it into the component (a protected std::unique_ptr member of the C++ base); a C++
-    implementation calls the base implementation first; run: lifetime under valgrind"""
+    takes std::unique_ptr and moves it into the component (without accessors: a protected std::unique_ptr member;
+    accessors: getters of the object, not of the std::unique_ptr, the member private); a C++ implementation calls the
+    base implementation first; run: lifetime under valgrind"""
     d, r = str(tmp_path), os.path.join(CORPUS, "reverse")
     srcs = [os.path.join(r, f) for f in ("counter_mod.F90", "step_counter_mod.F90", "model_mod.F90")]
-    (tmp_path / "x.toml").write_text('[types.Model_type]\ninterop = "cpp"\nbindings.setup.stored = ["counter"]\n')
-    c = config.load([os.path.join(SUPPORT, "f2cpp.toml"), str(tmp_path / "x.toml")])
-    translate([], c, d, wrap=srcs)
-    hpp, cpp, b = read((d,), "model_mod.hpp"), read((d,), "model_mod.cpp"), read((d,), "model_mod_c_binding.F90")
+    base = '[types.Model_type]\ninterop = "cpp"\nbindings.setup.stored = ["counter"]\n'
+    (tmp_path / "p.toml").write_text(base)
+    c = config.load([os.path.join(SUPPORT, "f2cpp.toml"), str(tmp_path / "p.toml")])
+    translate([], c, str(tmp_path / "p"), wrap=srcs)
+    hpp, cpp = read((str(tmp_path / "p"),), "model_mod.hpp"), read((str(tmp_path / "p"),), "model_mod.cpp")
     assert "  virtual void setup(std::unique_ptr<StepCounter> counter);" in hpp
     assert "protected:\n  std::unique_ptr<StepCounter> counter;  //!< kept counter (owned wrapper in C++)" in hpp
     assert "void Model::setup(std::unique_ptr<StepCounter> counter)\n{\n  this->counter = std::move(counter);\n" \
            "  this->counter->step();  // the dummy after the pointer assignment: the component in C++\n}" in cpp
+    (tmp_path / "x.toml").write_text(base + 'accessors = ["counter:ref"]\n')
+    c = config.load([os.path.join(SUPPORT, "f2cpp.toml"), str(tmp_path / "x.toml")])
+    translate([], c, d, wrap=srcs)
+    hpp, cpp, b = read((d,), "model_mod.hpp"), read((d,), "model_mod.cpp"), read((d,), "model_mod_c_binding.F90")
+    assert "  StepCounter& counter() { return *counter_; }\n" in hpp
+    assert "  const StepCounter& counter() const { return *counter_; }\n" in hpp
+    assert "  std::unique_ptr<StepCounter> counter_;  //!< kept counter (owned wrapper in C++)" in \
+        hpp.split("private:")[1] and "protected:" not in hpp
+    assert "{\n  counter_ = std::move(counter);\n  counter_->step();" in cpp and "void Model::track()\n{\n  " \
+        "counter_->step();\n}" in cpp
     assert "    this%c%setup_counter = project_Counter_setup(counter)      ! kept by the C++ object" in b
     assert "TODO" not in b and "TODO" not in cpp.split("void Model::setup(")[1]
     if not (shutil.which("gfortran") and shutil.which("g++") and os.path.isdir(EIGEN)):
@@ -1117,7 +1129,7 @@ public:
     Model::setup(std::move(counter)); // first stage: the base keeps the counter
     track();
   }
-  void run() override { counter->step(); }
+  void run() override { counter().step(); }
 };
 extern "C" project_Model* make_cpp()
 {

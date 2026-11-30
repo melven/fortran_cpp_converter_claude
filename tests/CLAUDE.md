@@ -65,7 +65,7 @@ reverse types / factories; `const_thing_mod` Fortran implementation used in C++;
 - `test_generated_declarations_are_documented`: doxygen comment for every generated declaration (`helpers.undocumented`).
 - `test_reverse_factory_function_with_fortran_base`: factory method as function, base type only in Fortran.
 - `test_reverse_stored_argument_of_a_derived_type`: `reverse/step_counter_mod` + `tracker_mod`, root helpers, derived `wrapFromC`, run (valgrind).
-- `test_reverse_stored_argument_of_a_default_binding`: `reverse/model_mod`, 2-stage setup (translated default moves the wrapper into a protected member), run (valgrind).
+- `test_reverse_stored_argument_of_a_default_binding`: `reverse/model_mod`, 2-stage setup (translated default moves the wrapper into a protected member; accessors: getters of the object, private member), run (valgrind).
 - `test_reverse_type_integer_arrays`: `reverse/picker_mod`, `std::vector<int>` in the virtual, copies in the glue.
 - `test_reverse_class_star_is_todo`, `test_reverse_class_star_cpp_data`: `class(*)` of reverse types (TODO cases; both directions, run).
 
