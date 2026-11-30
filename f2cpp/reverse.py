@@ -916,15 +916,19 @@ class ReverseMixin:
             if v.name not in acc:
                 continue
             get, mode = acc[v.name][0] or subst(self.cfg["member_getter_name"], name=v.cname), acc[v.name][1]
-            snip = {"type": self.prog.type_name(v.tname, self.mod), "name": get,
-                    "member": "*" + subst(self.cfg["member_name"], name=v.cname)}
+            member = subst(self.cfg["member_name"], name=v.cname)
+            ty = self.prog.type_name(v.tname, self.mod)
+            check = f'if (!{member}) throw std::logic_error("{cls}::{get}: not set (call {v.stored_by} first)");'
             doc = " ".join(docs.get(v.name, [])) or f"the kept {v.cname}"
             hpp.emit(0, "")
-            if mode == "ref":
-                hpp.emit(1, f"{self.cfg['doxygen']} {doc}")
-                hpp.emit(1, subst(self.cfg["member_reference"], **snip))
-            hpp.emit(1, f"{self.cfg['doxygen']} {doc}" + (" (const version)" if mode == "ref" else ""))
-            hpp.emit(1, subst(self.cfg["member_getter_ref"], **snip))
+            for const in ((False, True) if mode == "ref" else (True,)):
+                text = f"{doc}" + (" (const version)" if const and mode == "ref" else "")
+                hpp.emit(1, f"{self.cfg['doxygen']} {text}; std::logic_error if {v.stored_by} was not called")
+                hpp.emit(1, f"{'const ' if const else ''}{ty}& {get}(){' const' if const else ''}")
+                hpp.emit(1, "{")
+                hpp.emit(2, check)
+                hpp.emit(2, f"return *{member};")
+                hpp.emit(1, "}")
         if [v for v in holders if v.name not in acc]:
             hpp.emit(0, "")
             hpp.emit(0, "protected:")

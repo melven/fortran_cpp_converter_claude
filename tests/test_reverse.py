@@ -1083,8 +1083,10 @@ def test_reverse_stored_argument_of_a_default_binding(tmp_path):
     c = config.load([os.path.join(SUPPORT, "f2cpp.toml"), str(tmp_path / "x.toml")])
     translate([], c, d, wrap=srcs)
     hpp, cpp, b = read((d,), "model_mod.hpp"), read((d,), "model_mod.cpp"), read((d,), "model_mod_c_binding.F90")
-    assert "  StepCounter& counter() { return *counter_; }\n" in hpp
-    assert "  const StepCounter& counter() const { return *counter_; }\n" in hpp
+    check = '    if (!counter_) throw std::logic_error("Model::counter: not set (call setup first)");\n'
+    assert "  StepCounter& counter()\n  {\n" + check + "    return *counter_;\n  }\n" in hpp
+    assert "  const StepCounter& counter() const\n  {\n" + check + "    return *counter_;\n  }\n" in hpp
+    assert "#include <stdexcept>" in hpp
     assert "  std::unique_ptr<StepCounter> counter_;  //!< kept counter (owned wrapper in C++)" in \
         hpp.split("private:")[1] and "protected:" not in hpp
     assert "{\n  counter_ = std::move(counter);\n  counter_->step();" in cpp and "void Model::track()\n{\n  " \
@@ -1120,6 +1122,7 @@ contains
 end module drv_mod
 """)
     (tmp_path / "run.cpp").write_text(r"""#include "model_mod.hpp"
+#include <cstdio>
 #include <memory>
 class MyModel final : public project::Model
 {
@@ -1141,6 +1144,18 @@ extern "C" project_Model* make_cpp()
 extern "C" void run_fortran();
 int main()
 {
+  {
+    MyModel m; // getter before setup: exception instead of a null dereference
+    try
+    {
+      m.counter();
+    }
+    catch (const std::logic_error& e)
+    {
+      std::printf("%s\n", e.what());
+      std::fflush(stdout);
+    }
+  }
   run_fortran();
   return 0;
 }
@@ -1157,4 +1172,4 @@ int main()
                                "step_counter_mod_c_binding", "model_mod_c_binding", "drv")]
     objs += [f"{m}_cxx.o" for m in ("counter_mod", "step_counter_mod", "model_mod", "run")]
     run(["g++"] + objs + ["-lgfortran", "-o", "m"], d)
-    assert run_exe(["./m"], d).split("\n")[0] == "  3"
+    assert run_exe(["./m"], d).split("\n")[:2] == ["Model::counter: not set (call setup first)", "  3"]

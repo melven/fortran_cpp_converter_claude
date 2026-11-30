@@ -58,6 +58,7 @@ class Var:
     fixed: str = None            # rank-1 integer array of an interface: "vec" (std::vector) / "eigen" (-W component)
     arr_n: object = None         # std::vector<int> of constant size: std::array<int, N> (node of N)
     stored: bool = False         # stored argument of a translated default binding / the component keeping it
+    stored_by: str = None        # component keeping a stored argument: the binding setting it (as spelled)
     unwrapped: str = None        # variable of an unwrapped wrapper type: name of the wrapped component
     companions: dict = None      # unwrapped variable: other components -> companion variables <name>_<comp>
     elem_uptr: bool = False      # array of an unwrapped type around an allocatable object: unique_ptr elements
@@ -697,7 +698,7 @@ class Program:
                                 all(cls(x) == "Name" for x in parts) and lname(parts[0]) == p.pass_arg:
                             c = self.find_component(t, lname(parts[1]))
                             if c is not None and c.base == "type" and not c.rank:
-                                c.stored = True
+                                c.stored, c.stored_by = True, b.spelling or b.name
 
     def mark_named_elements(self):
         """local rank-1 arrays of named_elements types (not dummies, not components)"""

@@ -1069,7 +1069,8 @@ class ModuleEmitter:
         return {x for x in names if x}
 
     HEADER_INCLUDES = [("functional", ["std::reference_wrapper", "std::function"]),
-                       ("memory", ["std::unique_ptr", "std::shared_ptr"]), ("stdexcept", ["std::invalid_argument"]),
+                       ("memory", ["std::unique_ptr", "std::shared_ptr"]),
+                       ("stdexcept", ["std::invalid_argument", "std::logic_error"]),
                        ("any", ["std::any"]),
                        ("optional", ["std::optional"]), ("string", ["std::string"]), ("vector", ["std::vector"]),
                        ("array", ["std::array"]), ("cstdint", ["std::int"]), ("complex", ["std::complex"])]

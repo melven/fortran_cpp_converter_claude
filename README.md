@@ -324,8 +324,8 @@ LinearThingFactory_type.instance = "linear"    # translated factories: global in
 - stored arguments (`[types.T.bindings.attach] stored = ["counter"]`, bindings of `interop = "cpp"` types (with a Fortran
   default: the translated default moves the `std::unique_ptr` into the component it pointer-assigns, a protected
   `std::unique_ptr` member of the C++ base; with `accessors = ["counter"]` / `["counter:ref"]`: getters of the object
-  `const StepCounter& counter() const` / `StepCounter& counter()` (not of the `std::unique_ptr`; before the
-  binding is called there is no object), the member private `counter_`; later uses of the dummy: the member; C++
+  `const StepCounter& counter() const` / `StepCounter& counter()` (not of the `std::unique_ptr`; `std::logic_error`
+  if the binding was not called yet), the member private `counter_`; later uses of the dummy: the member; C++
   implementations call the base first: `Model::setup(std::move(counter))`),
   wrapped types, also derived ones: the root's `project_<Root>_setup` / `_destroy`, the class's own `wrapFromC`): C++ gets `std::unique_ptr<Counter> counter` (the wrapper, to keep; not the Fortran object,
   which the caller owns and which must outlive the C++ object); the bridge keeps the handle in the C struct
