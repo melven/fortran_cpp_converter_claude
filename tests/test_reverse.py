@@ -1061,3 +1061,88 @@ int main()
     objs += [f"{m}_cxx.o" for m in ("counter_mod", "step_counter_mod", "tracker_mod", "run")]
     run(["g++"] + objs + ["-lgfortran", "-o", "m"], d)
     assert run_exe(["./m"], d).split("\n")[0] == "  2  1"
+
+
+def test_reverse_stored_argument_of_a_default_binding(tmp_path):
+    """stored argument of a binding with a Fortran default implementation (2-stage setup): the translated default
+    takes std::unique_ptr and moves it into the component (a protected std::unique_ptr member of the C++ base); a C++
+    implementation calls the base implementation first; run: lifetime under valgrind"""
+    d, r = str(tmp_path), os.path.join(CORPUS, "reverse")
+    srcs = [os.path.join(r, f) for f in ("counter_mod.F90", "step_counter_mod.F90", "model_mod.F90")]
+    (tmp_path / "x.toml").write_text('[types.Model_type]\ninterop = "cpp"\nbindings.setup.stored = ["counter"]\n')
+    c = config.load([os.path.join(SUPPORT, "f2cpp.toml"), str(tmp_path / "x.toml")])
+    translate([], c, d, wrap=srcs)
+    hpp, cpp, b = read((d,), "model_mod.hpp"), read((d,), "model_mod.cpp"), read((d,), "model_mod_c_binding.F90")
+    assert "  virtual void setup(std::unique_ptr<StepCounter> counter);" in hpp
+    assert "protected:\n  std::unique_ptr<StepCounter> counter;  //!< kept counter (owned wrapper in C++)" in hpp
+    assert "void Model::setup(std::unique_ptr<StepCounter> counter)\n{\n  this->counter = std::move(counter);\n" \
+           "  this->counter->step();\n}" in cpp
+    assert "    this%c%setup_counter = project_Counter_setup(counter)      ! kept by the C++ object" in b
+    assert "TODO" not in b and "TODO" not in cpp.split("void Model::setup(")[1]
+    if not (shutil.which("gfortran") and shutil.which("g++") and os.path.isdir(EIGEN)):
+        return
+    (tmp_path / "drv.F90").write_text("""module drv_mod
+  use, intrinsic :: iso_c_binding, only: C_PTR
+  use step_counter_mod, only: StepCounter_type
+  use model_mod, only: Model_type
+  use model_mod_c_binding, only: project_Model_wrap
+  implicit none
+  interface
+    function make_cpp() result(c) bind(C, name="make_cpp")
+      import :: C_PTR
+      type(C_PTR) :: c
+    end function make_cpp
+  end interface
+contains
+  subroutine run_fortran() bind(C, name="run_fortran")
+    type(StepCounter_type), pointer :: counter
+    class(Model_type), allocatable :: model
+    allocate(counter)                            ! owned by the caller
+    call project_Model_wrap(make_cpp(), model)
+    call model%setup(counter)                    ! C++: base setup (keeps, steps) + own step
+    call model%run()                             ! C++: track
+    print '(i3)', counter%count
+    deallocate(model)                            ! the C++ object (its wrapper), then the handle
+    deallocate(counter)
+  end subroutine run_fortran
+end module drv_mod
+""")
+    (tmp_path / "run.cpp").write_text(r"""#include "model_mod.hpp"
+#include <memory>
+class MyModel final : public project::Model
+{
+public:
+  void setup(std::unique_ptr<project::StepCounter> counter) override
+  {
+    Model::setup(std::move(counter)); // first stage: the base keeps the counter
+    track();
+  }
+  void run() override { counter->step(); }
+};
+extern "C" project_Model* make_cpp()
+{
+  auto t = std::make_unique<MyModel>();
+  project_Model* c = project::Model_private::toC(*t);
+  t.release(); // NOLINT(bugprone-unused-return-value): owned by the Fortran object
+  return c;
+}
+extern "C" void run_fortran();
+int main()
+{
+  run_fortran();
+  return 0;
+}
+""")
+    ff = ["gfortran", "-c", "-cpp", "-fdefault-real-8", "-fno-realloc-lhs", "-Wall", "-Werror",
+          "-Wno-unused-dummy-argument", "-I" + CORPUS]
+    for f in srcs + ["counter_mod_c_binding.F90", "step_counter_mod_c_binding.F90", "model_mod_c_binding.F90",
+                     "drv.F90"]:
+        run(ff + [f], d)
+    gxx = ["g++", "-std=c++17", "-Wall", "-Werror", "-I.", "-I" + SUPPORT, "-I" + EIGEN, "-c"]
+    for f in ("counter_mod.cpp", "step_counter_mod.cpp", "model_mod.cpp", "run.cpp"):
+        run(gxx + [f, "-o", f.replace(".cpp", "_cxx.o")], d)
+    objs = [f"{m}.o" for m in ("counter_mod", "step_counter_mod", "model_mod", "counter_mod_c_binding",
+                               "step_counter_mod_c_binding", "model_mod_c_binding", "drv")]
+    objs += [f"{m}_cxx.o" for m in ("counter_mod", "step_counter_mod", "model_mod", "run")]
+    run(["g++"] + objs + ["-lgfortran", "-o", "m"], d)
+    assert run_exe(["./m"], d).split("\n")[0] == "  3"

@@ -57,6 +57,7 @@ class Var:
     int_vec: bool = False        # rank-1 integer array stored as std::vector<int>
     fixed: str = None            # rank-1 integer array of an interface: "vec" (std::vector) / "eigen" (-W component)
     arr_n: object = None         # std::vector<int> of constant size: std::array<int, N> (node of N)
+    stored: bool = False         # stored argument of a translated default binding / the component keeping it
     unwrapped: str = None        # variable of an unwrapped wrapper type: name of the wrapped component
     companions: dict = None      # unwrapped variable: other components -> companion variables <name>_<comp>
     elem_uptr: bool = False      # array of an unwrapped type around an allocatable object: unique_ptr elements
@@ -613,6 +614,7 @@ class Program:
                         p.is_dtor, p.bind_name = True, "~"
         self.unwrap_types()
         self.mark_named_elements()
+        self.mark_stored()
         for m in self.modules.values():
             for t in m.types.values():
                 p = self.find_type(t.parent, m) if t.parent else None
@@ -669,6 +671,33 @@ class Program:
                         added.append((scope, cv))
         for scope, cv in added:                 # companions: visible like the variable
             scope.setdefault(cv.name, cv)
+
+    def mark_stored(self):
+        """stored arguments (bindings.<b>.stored) of bindings with a Fortran default implementation (translated to
+        C++): the dummy and the components it is pointer-assigned to (this%c => dummy) own the wrapper
+        (std::unique_ptr, moved)"""
+        from fparser.two.utils import walk
+        for key, names in self.cfg["wrap_stored"].items():
+            tname, _, bname = key.partition("%")
+            for m in self.modules.values():
+                t = m.types.get(tname)
+                b = t.bindings.get(bname) if t is not None else None
+                p = m.procs.get(b.impl) if b is not None and not b.deferred else None
+                if p is None:
+                    continue
+                for a in names:
+                    v = p.vars.get(a)
+                    if v is None or v.base != "type" or v.rank:
+                        continue
+                    v.stored = True
+                    for pa in walk(p.node, F.Pointer_Assignment_Stmt):
+                        lhs, rhs = pa.items[0], pa.items[2]
+                        parts = [x for x in getattr(lhs, "items", ()) if not isinstance(x, str)]
+                        if cls(rhs) == "Name" and lname(rhs) == a and len(parts) == 2 and \
+                                all(cls(x) == "Name" for x in parts) and lname(parts[0]) == p.pass_arg:
+                            c = self.find_component(t, lname(parts[1]))
+                            if c is not None and c.base == "type" and not c.rank:
+                                c.stored = True
 
     def mark_named_elements(self):
         """local rank-1 arrays of named_elements types (not dummies, not components)"""

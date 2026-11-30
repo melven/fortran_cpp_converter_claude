@@ -332,7 +332,7 @@ class Translator:
         if v.rank == 0:
             if v.base == "procedure":
                 return "scalar"
-            if v.base == "type" and v.has("allocatable") and v.tname != "*":     # class(*): std::any
+            if v.base == "type" and (v.has("allocatable") or v.stored) and v.tname != "*":     # class(*): std::any
                 return "uptr"
             return "ptr" if v.has("pointer") else "scalar"
         if v.int_vec:
@@ -413,6 +413,8 @@ class Translator:
         const = v.intent == "in"
         if v.base == "procedure":
             return f"const std::optional<{t}>&" if v.opt_kind else f"const {t}&"
+        if v.stored:                            # stored argument: the wrapper, owned from now on
+            return t
         if v.opt_kind == "empty":
             return f"const {t}&"
         if v.opt_kind == "optional":
@@ -1947,8 +1949,9 @@ class Translator:
                 self.emit(ind, f"{name}.reset();")
                 return
             if rhs.var is not None and rhs.whole and self.storage(rhs.var) == "uptr":
-                self.note("pointer", "ownership is transferred (Fortran: both pointers refer to the object)")
-                self.emit(ind, f"{name} = std::move({rhs.raw});")
+                if not rhs.var.stored:
+                    self.note("pointer", "ownership is transferred (Fortran: both pointers refer to the object)")
+                self.emit(ind, f"{name} = std::move({rhs.raw or rhs.code});")
                 return
             raise Untranslatable("pointer-assignment:owned=>target")
         if lhs.var is not None and self.storage(lhs.var) != "ptr":

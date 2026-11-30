@@ -198,7 +198,6 @@ class ReverseMixin:
                     if rt is None or rt.module.name not in wrapped_mods else \
                     "allocatable" if v.has("allocatable") else \
                     "only for bidirectional types" if objects != "handle" else \
-                    f"binding {bd.spelling} is not deferred" if not bd.deferred else \
                     f'{lt.spelling or lt.name} is not interop = "cpp"' if lt.name not in cfg["wrap_reverse_cpp"] else None
                 if why:
                     todo = f"stored argument {v.cname}: {why}"
@@ -910,6 +909,14 @@ class ReverseMixin:
                 hpp.emit(1, f"{self.cfg['doxygen']} {line}".rstrip())
             hpp.emit(1, f"{ctype.get(k) or tr.cpp_type(v)} {v.cname}() const;")
         self.pure_virtuals(hpp, all_methods)
+        holders = [v for v in lt.comps.values() if v.stored]   # components keeping stored arguments (translated defaults)
+        if holders:
+            hpp.emit(0, "")
+            hpp.emit(0, "protected:")
+            docs = self.component_docs(lt)
+            for v in holders:
+                doc = " ".join(docs.get(v.name, [])) or f"the kept {v.cname} (owned wrapper)"
+                hpp.emit(1, f"{tr.cpp_type(v)} {v.cname};  //!< {doc}")
         hpp.emit(0, "")
         hpp.emit(0, "private:")
         for bd, _, m in live:

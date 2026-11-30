@@ -321,7 +321,9 @@ LinearThingFactory_type.instance = "linear"    # translated factories: global in
   with the include right after the `module` statement (it may contain `use` statements); without error flag `error stop`), C++ maps with `stateSize()`; `CWrapperThing` checks inputs (`std::invalid_argument`)
   and resizes outputs; otherwise the size is passed (`x, x_n`); integer arrays: `std::vector<int>` in the C++ virtual,
   copied from the Fortran memory (`intent(in)`) and back with a size check (`out` / `inout`)
-- stored arguments (`[types.T.bindings.attach] stored = ["counter"]`, deferred bindings of `interop = "cpp"` types,
+- stored arguments (`[types.T.bindings.attach] stored = ["counter"]`, bindings of `interop = "cpp"` types (with a Fortran
+  default: the translated default moves the `std::unique_ptr` into the component it pointer-assigns, a protected
+  `std::unique_ptr` member of the C++ base; C++ implementations call the base first: `Model::setup(std::move(counter))`),
   wrapped types, also derived ones: the root's `project_<Root>_setup` / `_destroy`, the class's own `wrapFromC`): C++ gets `std::unique_ptr<Counter> counter` (the wrapper, to keep; not the Fortran object,
   which the caller owns and which must outlive the C++ object); the bridge keeps the handle in the C struct
   (`attach_counter`, Fortran only), releases the previous one after the next call and the last one in the final,
