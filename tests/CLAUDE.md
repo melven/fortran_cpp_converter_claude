@@ -33,7 +33,7 @@ reverse types / factories; `const_thing_mod` Fortran implementation used in C++;
 `model_base_mod` reverse constants and known sizes; `state_model_mod` `class(*)` both directions;
 `unwrap/blocks_mod` unwrapped multi-component type; `named/var_mod` named elements; `visibility_mod` private bindings;
 `sealed_mod` non_overridable; `checks_mod` negated check conditions; `log_mod` long log messages; `ifdef_mod` declarations next to `#if` regions; `dead_mod` assignments never read; `reverse/sealed_thing_mod` + `counter_mod` + `settings_mod` + `options_mod` `interop = "cpp"`, non_overridable, stored argument, C struct data (bind(C), helper); `reverse/fn_factory_mod` +
-`dict_mod` + `node_mod` factory methods as functions, expanded argument, Fortran-only base; `reverse/picker_mod` integer arrays of a bidirectional type; `wrapped/grid_mod` + `grid_user_mod` integer arrays in an interface.
+`dict_mod` + `node_mod` factory methods as functions, expanded argument, Fortran-only base; `reverse/picker_mod` integer arrays of a bidirectional type; `reverse/step_counter_mod` + `tracker_mod` stored / temporary argument of a derived wrapped type; `wrapped/grid_mod` + `grid_user_mod` integer arrays in an interface.
 
 ## Tests (one line each)
 
@@ -64,6 +64,7 @@ reverse types / factories; `const_thing_mod` Fortran implementation used in C++;
 - `test_reverse_cpp_only_and_non_overridable`, `test_non_overridable_bindings`: `interop = "cpp"`, `non_overridable`, stored argument (run: lifetime under valgrind).
 - `test_generated_declarations_are_documented`: doxygen comment for every generated declaration (`helpers.undocumented`).
 - `test_reverse_factory_function_with_fortran_base`: factory method as function, base type only in Fortran.
+- `test_reverse_stored_argument_of_a_derived_type`: `reverse/step_counter_mod` + `tracker_mod`, root helpers, derived `wrapFromC`, run (valgrind).
 - `test_reverse_type_integer_arrays`: `reverse/picker_mod`, `std::vector<int>` in the virtual, copies in the glue.
 - `test_reverse_class_star_is_todo`, `test_reverse_class_star_cpp_data`: `class(*)` of reverse types (TODO cases; both directions, run).
 

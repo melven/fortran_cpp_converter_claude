@@ -971,3 +971,93 @@ def test_reverse_type_integer_arrays(tmp_path):
         for f in ("picker_mod", "picker_mod_c_wrapper"):
             run(["g++", "-std=c++17", "-Wall", "-Werror", "-I.", "-I" + SUPPORT, "-I" + EIGEN, "-c", f + ".cpp",
                  "-o", f + "_cxx.o"], str(tmp_path))
+
+
+def test_reverse_stored_argument_of_a_derived_type(tmp_path):
+    """stored / temporary argument of a derived wrapped type (reverse/step_counter_mod extends counter_mod): the
+    root's handle helpers (project_Counter_setup / _destroy, class(Counter_type)) and the derived class's
+    wrapFromC (std::unique_ptr<StepCounter>); run: lifetime under valgrind"""
+    d, r = str(tmp_path), os.path.join(CORPUS, "reverse")
+    srcs = [os.path.join(r, f) for f in ("counter_mod.F90", "step_counter_mod.F90", "tracker_mod.F90")]
+    (tmp_path / "x.toml").write_text('[types.Tracker_type]\ninterop = "cpp"\nbindings.attach.stored = ["counter"]\n')
+    c = config.load([os.path.join(SUPPORT, "f2cpp.toml"), str(tmp_path / "x.toml")])
+    report, _ = translate([], c, d, wrap=srcs)
+    hpp, cpp, b = read((d,), "tracker_mod.hpp"), read((d,), "tracker_mod.cpp"), read((d,), "tracker_mod_c_binding.F90")
+    assert "  virtual void attach(std::unique_ptr<StepCounter> counter) = 0;" in hpp
+    assert "  virtual void bump(StepCounter& counter) = 0;" in hpp
+    assert "  use counter_mod_c_binding, only: project_Counter_setup, project_Counter_destroy" in b
+    assert "    this%c%attach_counter = project_Counter_setup(counter)      ! kept by the C++ object" in b
+    assert "    counter_h = project_Counter_setup(counter)      ! temporary handle" in b
+    assert cpp.count("std::unique_ptr<StepCounter> counter_w = StepCounter_private::wrapFromC(*counter);") == 2
+    assert "TODO" not in b and "root type" not in hpp
+    if not (shutil.which("gfortran") and shutil.which("g++") and os.path.isdir(EIGEN)):
+        return
+    (tmp_path / "drv.F90").write_text("""module drv_mod
+  use, intrinsic :: iso_c_binding, only: C_PTR
+  use step_counter_mod, only: StepCounter_type
+  use tracker_mod, only: Tracker_type
+  use tracker_mod_c_binding, only: project_Tracker_wrap
+  implicit none
+  interface
+    function make_cpp() result(c) bind(C, name="make_cpp")
+      import :: C_PTR
+      type(C_PTR) :: c
+    end function make_cpp
+  end interface
+contains
+  subroutine run_fortran() bind(C, name="run_fortran")
+    type(StepCounter_type), pointer :: counter
+    type(StepCounter_type) :: other
+    class(Tracker_type), allocatable :: tracker
+    allocate(counter)                            ! owned by the caller
+    call project_Tracker_wrap(make_cpp(), tracker)
+    call tracker%attach(counter)
+    call tracker%attach(counter)                 ! replaces the stored handle
+    call tracker%track()
+    call tracker%track()
+    call tracker%bump(other)
+    print '(2i3)', counter%count, other%count
+    deallocate(tracker)                          ! the C++ object, then the handle
+    deallocate(counter)
+  end subroutine run_fortran
+end module drv_mod
+""")
+    (tmp_path / "run.cpp").write_text(r"""#include "tracker_mod.hpp"
+#include <memory>
+class MyTracker final : public project::Tracker
+{
+public:
+  void attach(std::unique_ptr<project::StepCounter> counter) override { counter_ = std::move(counter); }
+  void track() override { counter_->step(); }
+  void bump(project::StepCounter& counter) override { counter.step(); }
+
+private:
+  std::unique_ptr<project::StepCounter> counter_;
+};
+extern "C" project_Tracker* make_cpp()
+{
+  auto t = std::make_unique<MyTracker>();
+  project_Tracker* c = project::Tracker_private::toC(*t);
+  t.release(); // NOLINT(bugprone-unused-return-value): owned by the Fortran object
+  return c;
+}
+extern "C" void run_fortran();
+int main()
+{
+  run_fortran();
+  return 0;
+}
+""")
+    ff = ["gfortran", "-c", "-cpp", "-fdefault-real-8", "-fno-realloc-lhs", "-Wall", "-Werror",
+          "-Wno-unused-dummy-argument", "-I" + CORPUS]
+    for f in srcs + ["counter_mod_c_binding.F90", "step_counter_mod_c_binding.F90", "tracker_mod_c_binding.F90",
+                     "drv.F90"]:
+        run(ff + [f], d)
+    gxx = ["g++", "-std=c++17", "-Wall", "-Werror", "-I.", "-I" + SUPPORT, "-I" + EIGEN, "-c"]
+    for f in ("counter_mod.cpp", "step_counter_mod.cpp", "tracker_mod.cpp", "run.cpp"):
+        run(gxx + [f, "-o", f.replace(".cpp", "_cxx.o")], d)
+    objs = [f"{m}.o" for m in ("counter_mod", "step_counter_mod", "tracker_mod", "counter_mod_c_binding",
+                               "step_counter_mod_c_binding", "tracker_mod_c_binding", "drv")]
+    objs += [f"{m}_cxx.o" for m in ("counter_mod", "step_counter_mod", "tracker_mod", "run")]
+    run(["g++"] + objs + ["-lgfortran", "-o", "m"], d)
+    assert run_exe(["./m"], d).split("\n")[0] == "  2  1"

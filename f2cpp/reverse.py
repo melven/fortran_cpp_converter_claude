@@ -189,10 +189,13 @@ class ReverseMixin:
                         todo = f"argument {v.cname}: expanded component {comp} ({kind})"
             elif v.base == "type" and not v.rank and a in stored_names:     # stored: kept by the C++ object
                 xt = prog.find_type(v.tname, self.mod)
+                rt = self.root(xt)[0] if xt is not None else None     # derived types: the root's handle helpers
+                wrapped_mods = getattr(prog, "wrapped", ())
                 why = "its type is not parsed (give its module with -W or -w)" if xt is None else \
                     f"{v.tname} is not wrapped (give its module with -W or -w)" \
-                    if xt.module.name not in getattr(prog, "wrapped", ()) else \
-                    f"{v.tname} is not a root type" if not self.is_root(xt) else \
+                    if xt.module.name not in wrapped_mods else \
+                    f"the root type of {v.tname} is not parsed / wrapped (give its module with -W or -w)" \
+                    if rt is None or rt.module.name not in wrapped_mods else \
                     "allocatable" if v.has("allocatable") else \
                     "only for bidirectional types" if objects != "handle" else \
                     f"binding {bd.spelling} is not deferred" if not bd.deferred else \
@@ -201,8 +204,8 @@ class ReverseMixin:
                     todo = f"stored argument {v.cname}: {why}"
                     continue
                 xh, xcls = self.c_type_name(xt), prog.type_name(xt.name, self.mod)
-                setup, destroy = self.c_name(xt, "setup"), self.c_name(xt, "destroy")
-                self.use_binding(xt, [setup, destroy])
+                setup, destroy = self.c_name(rt, "setup"), self.c_name(rt, "destroy")  # class(Root): also derived
+                self.use_binding(rt, [setup, destroy])
                 slot = f"{bd.spelling}_{a}"         # the handle: in the C struct (Fortran only), released by the final
                 stored.append((slot, destroy, xcls, a))
                 c_params.append(f"{xh}* {a}")
@@ -244,13 +247,15 @@ class ReverseMixin:
                 actuals.append(f"{a}_w%{helper['ptr']}")
             elif v.base == "type" and not v.rank:                            # temporary handle
                 xt = prog.find_type(v.tname, self.mod)
-                if xt is None or xt.module.name not in getattr(prog, "wrapped", ()) or not self.is_root(xt) or \
-                        v.has("allocatable") or v.has("pointer"):
-                    todo = f"argument {v.cname}: type {v.tname} is not a wrapped root type"
+                rt = self.root(xt)[0] if xt is not None else None     # derived types: the root's handle helpers
+                wrapped_mods = getattr(prog, "wrapped", ())
+                if xt is None or xt.module.name not in wrapped_mods or rt is None or \
+                        rt.module.name not in wrapped_mods or v.has("allocatable") or v.has("pointer"):
+                    todo = f"argument {v.cname}: type {v.tname} is not a wrapped type (or its root type)"
                     continue
                 xh, xcls = self.c_type_name(xt), prog.type_name(xt.name, self.mod)
-                setup, destroy = self.c_name(xt, "setup"), self.c_name(xt, "destroy")
-                self.use_binding(xt, [setup, destroy])
+                setup, destroy = self.c_name(rt, "setup"), self.c_name(rt, "destroy")
+                self.use_binding(rt, [setup, destroy])
                 c_params.append(f"{xh}* {a}")
                 f_dummies.append(a)
                 f_decls.append(f"type(C_PTR), value :: {a}")
