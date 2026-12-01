@@ -488,7 +488,10 @@ arr_offset1, arr_offset2;`, `arr(i)%offset1` → `arr_offset1[i - 1]`, `arr(i)%p
 `allocate(arr(n))` / `deallocate(arr)` resize / clear all of them. Not for dummy arguments; whole
 elements (`arr(i)` as an object) are not translated. Classes that stay in Fortran or exist in C++: `b%arr(i)%offset1` → `b.arr_offset1()[i - 1]`
 (getter from `accessors` or the wrapped class); for a wrapped class without getter of `arr`,
-`size(b%arr)` uses the first companion (`b.arr_offset1().size()`).
+`size(b%arr)` uses the first companion (`b.arr_offset1().size()`). The objects (`b%arr(i)%p%f()`) of a wrapped
+class: only through a listed accessor (hand-written, `const std::vector<std::unique_ptr<Op>>& arr() const`) and a
+hand-written element class (`[types.Op_type] cpp = "Op"`): `b.arr()[i - 1]->f()`; else TODO
+`unwrapped-object-of-wrapped-class`.
 ## Arguments that are several parameters in C++
 
 `expand` turns a dummy argument of a (not translated) type into several C++ parameters:

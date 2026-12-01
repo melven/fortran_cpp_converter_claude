@@ -829,7 +829,9 @@ class Translator:
             else:
                 self.used_member(td, n, comp)
                 acc = ent[0] if ent else None
-                if comp.elem_uptr and td.module.name in getattr(self.prog, "wrapped", ()):
+                hand = acc is not None and comp.tname in self.cfg["type_map"] and \
+                    getattr(ent[3], "name", None) not in getattr(self.prog, "implicit_accessors", ())  # listed, class: by hand
+                if comp.elem_uptr and td.module.name in getattr(self.prog, "wrapped", ()) and not hand:
                     # objects of an unwrapped type in a wrapped (Fortran) class: only the companions exist
                     nxt = parts[parts.index(p) + 1] if p is not parts[-1] else None
                     nn = lname(nxt.items[0] if cls(nxt) == "Part_Ref" else nxt) if nxt is not None else None

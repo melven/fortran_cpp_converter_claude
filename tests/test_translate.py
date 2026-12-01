@@ -951,6 +951,22 @@ def test_unwrapped_companions_of_an_existing_class(tmp_path):
     assert "sum_offsets = sum_offsets + b.arr_offset1()[i];" in user
 
 
+def test_unwrapped_objects_of_a_wrapped_class_through_a_hand_written_accessor(tmp_path):
+    """wrapped owner (-W) with an unwrapped array whose element class is hand-written (cpp) and a configured accessor
+    (hand-written as const std::vector<std::unique_ptr<Op>>&): the objects through it; without: TODO"""
+    u = os.path.join(CORPUS, "unwrap")
+    base = '[types.Block_type]\nunwrap = ["p", "offset1", "offset2"]\n[types.Op_type]\ncpp = "Op"\n'
+    for name, acc in (("a", '[types.Blocks_type]\naccessors = ["arr:ref", "arr_offset1"]\n'), ("n", "")):
+        (tmp_path / f"{name}.toml").write_text(base + acc)
+        c = config.load([os.path.join(SUPPORT, "f2cpp.toml"), str(tmp_path / f"{name}.toml")])
+        translate([os.path.join(u, "blocks_obj_user_mod.F90")], c, str(tmp_path / name),
+                  wrap=[os.path.join(u, "blocks_mod.F90")])
+    user = read((str(tmp_path / "a"),), "blocks_obj_user_mod.cpp")
+    assert "for (int i = 0; i < static_cast<int>(b.arr().size()); ++i)" in user
+    assert "apply_all = apply_all + b.arr()[i]->apply(x) + b.arr_offset1()[i];" in user
+    assert "not translated (unwrapped-object-of-wrapped-class)" in read((str(tmp_path / "n"),), "blocks_obj_user_mod.cpp")
+
+
 def test_named_elements(tmp_path):
     """non-copyable / non-movable C++ objects: local arrays become one named variable per element"""
     (tmp_path / "x.toml").write_text('[types.Variable_type]\nnamed_elements = true\n')
