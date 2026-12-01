@@ -80,8 +80,10 @@ def test_wrapped_module_end_to_end(tmp_path, translated):
     assert "struct project_MySolver;  //!< C handle, see mysolver_mod.h" in hpp
     assert "  subroutine project_MySolver_apply(mySolver, x, y, ierr) bind(C, name=\"project_MySolver_apply\")" in binding
     assert "    real(C_REAL), intent(in), target :: x(*)\n" in binding and "    real, pointer, contiguous :: x_f(:)\n" in binding
-    assert "    x_f => x(1:obj%n)\n    y_f => y(1:(obj%n))\n    call obj%apply(x_f, y_f, ierr)" in binding
-    assert "    a_2d(1:obj%n, 1:2) => a(1:(obj%n) * (2))" in binding
+    assert "    x_f => empty_real\n    if (obj%n > 0) x_f => x(1:obj%n)\n    y_f => empty_real\n    if ((obj%n) > 0) y_f => y(1:(obj%n))\n" \
+        "    call obj%apply(x_f, y_f, ierr)" in binding
+    assert "    a_2d(1:obj%n, 1:2) => empty_real\n    if ((obj%n) * (2) > 0) a_2d(1:obj%n, 1:2) => a(1:(obj%n) * (2))" \
+        in binding                          # zero size: the shape kept, never the C address (C may pass NULL)
     assert "    call obj%set_label(str_array_ptr_to_str(label), ierr)" in binding
     assert "  void apply(const vec& x, vec& y) const;" in hpp and "  //! spectral shift\n  scalar& shift();" in hpp
     assert "  //! spectral shift\n  scalar& shift();\n  //! spectral shift (const version)\n" in hpp
@@ -104,7 +106,8 @@ def test_wrapped_module_end_to_end(tmp_path, translated):
         assert "scalar MySolver::norm(const vec& x) const\n{\n" in cpp and "diag()" in cpp
     else:
         assert "PROJECT_REAL project_residual_norm(const PROJECT_REAL* r, const PROJECT_REAL* b, int n);" in flat(h)
-        assert "    r_f => r(1:n)\n    b_f => b(1:n)\n    res = residual_norm(r_f, b_f, n)" in binding
+        assert "    r_f => empty_real\n    if (n > 0) r_f => r(1:n)\n    b_f => empty_real\n    if (n > 0) b_f => b(1:n)\n" \
+            "    res = residual_norm(r_f, b_f, n)" in binding
     # size unknown in Fortran (x(:) without check): passed from C++
     assert "void project_scale_vector(PROJECT_REAL* x, int x_n1, PROJECT_REAL factor, int* ierr);" in flat(h)
     assert "  project_scale_vector(x.data(), static_cast<int>(x.size()), factor, &ierr);" in cpp
@@ -389,7 +392,7 @@ def test_wrapped_constant_of_a_translated_type(tmp_path):
     assert "  offsets_.row = c.offsets.row;\n  offsets_.col = c.offsets.col;\n" \
            "  offsets_.w = Eigen::Map<const vec>(c.offsets.w, 2);\n" \
            "  offsets_.scale = Eigen::Map<const vec>(c.offsets.scale, c.offsets.scale_size);\n" in cpp
-    assert "  offsets_.idx = Eigen::Map<const Eigen::VectorXi>(c.offsets.idx, c.offsets.idx_size);" in cpp
+    assert "  offsets_.idx.assign(c.offsets.idx, c.offsets.idx + c.offsets.idx_size);" in cpp
     if shutil.which("g++") and os.path.isdir(EIGEN):
         run(["g++", "-std=c++17", "-Wall", "-Werror", "-I.", "-I" + SUPPORT, "-I" + EIGEN, "-fsyntax-only",
              "holder_mod.cpp"], str(tmp_path))
@@ -858,7 +861,7 @@ def test_wrap_sizes_from_documentation(tmp_path):
     cpp, b = read((d,), "shape_mod.cpp"), read((d,), "shape_mod_c_binding.F90")
     assert "void shape::areas(vec& a) const\n{\n  a.resize(nSurface());\n" in cpp
     assert "void shape::normals(mat& nrm) const\n{\n  nrm.resize(3, nSurface());\n" in cpp
-    assert "    a_f => a(1:obj%nSurface)\n    call obj%areas(a_f, ierr)" in b and "a_n1" not in b and "TODO(f2cpp):" not in b + cpp
+    assert "    a_f => empty_real\n    if (obj%nSurface > 0) a_f => a(1:obj%nSurface)\n    call obj%areas(a_f, ierr)" in b and "a_n1" not in b and "TODO(f2cpp):" not in b + cpp
     info = report.files[os.path.join(CORPUS, "wrapped", "shape_mod.F90")]["info"]
     assert info["wrap-size-from-doc:shape_type%areas:a"] == 1 and info["wrap-size-from-doc:shape_type%normals:nrm"] == 1
     if not (shutil.which("gfortran") and shutil.which("g++") and os.path.isdir(EIGEN)):
@@ -910,3 +913,116 @@ def test_wrapped_calls_with_error_macro(tmp_path):
         for f in (os.path.join(w, "body_mod.F90"), "body_mod_c_binding.F90", os.path.join(w, "sphere_mod.F90"),
                   "sphere_mod_c_binding.F90"):
             run(ff + [f], d)
+
+
+def test_int_arrays_same_for_translated_interface_and_wrapped(tmp_path):
+    """the user of a module with integer arrays in its interface is the same C++ whether the module is translated in
+    the run, given with -I, wrapped (-W) or a wrapped interface (-w): arguments std::vector<int>, elements v[i]
+    (translated accessor: const std::vector<int>&, wrapped accessor: Eigen::Map)"""
+    w = os.path.join(CORPUS, "wrapped")
+    lib, user = os.path.join(w, "grid_mod.F90"), os.path.join(w, "grid_user_mod.F90")
+    c = cfg()
+    c["accessors"]["grid_type"] = {"idx": (None, "get"), "n": (None, "get")}
+    outs = {}
+    for mode, args in (("t", ([lib, user], {})), ("I", ([user], {"interface_only": [lib]})),
+                       ("W", ([user], {"wrap": [lib]})), ("w", ([user], {"wrapped_interface": [lib]}))):
+        d = tmp_path / mode
+        translate(args[0], c, str(d), **args[1])
+        outs[mode] = read((str(d),), "grid_user_mod.cpp")
+    assert outs["t"] == outs["I"] == outs["W"] == outs["w"]
+    assert "std::vector<int> v(n);" in outs["t"] and "g.idx()[1]" in outs["t"] and "v[n - 1]" in outs["t"]
+    assert "const std::vector<int>& idx() const" in read((str(tmp_path / "t"),), "grid_mod.hpp")
+    wh = read((str(tmp_path / "W"),), "grid_mod.hpp")
+    assert "Eigen::Map<const Eigen::VectorXi> idx() const;" in wh and "void setup(const std::vector<int>& idx);" in wh
+    if shutil.which("g++") and os.path.isdir(EIGEN):
+        for mode in ("t", "W"):
+            cxx((str(tmp_path / mode),), "grid_user_mod")
+
+
+def test_int_array_type_of_a_component_configured(tmp_path):
+    """[map.int_arrays] "type%component" = "Eigen::VectorXi": the component is Eigen in every run (translated, -I,
+    -W, -w: the user is the same C++); linked arrays of the other type: copy with a review note"""
+    w = os.path.join(CORPUS, "wrapped")
+    lib, user = os.path.join(w, "grid_mod.F90"), os.path.join(w, "grid_user_mod.F90")
+    (tmp_path / "c.toml").write_text('[types.grid_type]\naccessors = ["idx", "n"]\n'
+                                     '[map.int_arrays]\n"grid_type%idx" = "Eigen::VectorXi"\n')
+    c = config.load([os.path.join(SUPPORT, "f2cpp.toml"), str(tmp_path / "c.toml")])
+    outs = {}
+    for mode, args in (("t", ([lib, user], {})), ("I", ([user], {"interface_only": [lib]})),
+                       ("W", ([user], {"wrap": [lib]})), ("w", ([user], {"wrapped_interface": [lib]}))):
+        translate(args[0], c, str(tmp_path / mode), **args[1])
+        outs[mode] = read((str(tmp_path / mode),), "grid_user_mod.cpp")
+    assert outs["t"] == outs["I"] == outs["W"] == outs["w"] and "g.idx()[1]" in outs["t"]
+    h, cpp = read((str(tmp_path / "t"),), "grid_mod.hpp"), read((str(tmp_path / "t"),), "grid_mod.cpp")
+    assert "Eigen::VectorXi idx_;" in h and "const Eigen::VectorXi& idx() const { return idx_; }" in h
+    assert "void setup(const std::vector<int>& idx);" in h
+    assert "idx_ = asEigen(idx);  // TODO(f2cpp): setup::idx (std::vector<int>) and grid_type%idx " \
+           "(Eigen::VectorXi): copy; one type via [map.int_arrays]" in cpp
+    if shutil.which("g++") and os.path.isdir(EIGEN):
+        for mode in ("t", "W"):
+            cxx((str(tmp_path / mode),), "grid_user_mod")
+        cxx((str(tmp_path / "t"),), "grid_mod")
+    # unsupported type / missing component: errors
+    for text, msg in (('"grid_type%idx" = "Eigen::ArrayXi"', "supported: std::vector<int>, Eigen::VectorXi"),
+                      ('"grid_type" = "Eigen::VectorXi"', 'expected "type%component"')):
+        (tmp_path / "e.toml").write_text("[map.int_arrays]\n" + text + "\n")
+        with pytest.raises(SystemExit, match=re.escape(msg)):
+            config.load(str(tmp_path / "e.toml"))
+
+
+def test_wrapped_zero_size_arrays_from_c(tmp_path):
+    """C / C++ may pass null pointers for zero-size arrays (empty std::vector / Eigen): the binding points to a local
+    zero-size target (one per type) and only to the C array for a size > 0; rank 2 keeps its shape (size(a, 2));
+    compiled with -fcheck=all, run under valgrind"""
+    d = str(tmp_path)
+    src = os.path.join(CORPUS, "wrapped", "zero_size_mod.F90")
+    translate([], cfg(), d, wrap=[src])
+    b = read((d,), "zero_size_mod_c_binding.F90")
+    assert "    real(C_REAL), target :: empty_real(0)      ! C callers may pass null pointers for zero-size arrays\n" in b
+    assert "    x_f => empty_real\n    if (n > 0) x_f => x(1:n)\n" in b
+    assert "    a_2d(1:n, 1:3) => empty_real\n    if ((n) * (3) > 0) a_2d(1:n, 1:3) => a(1:(n) * (3))\n" in b
+    if not (shutil.which("gfortran") and shutil.which("g++") and os.path.isdir(EIGEN)):
+        return
+    (tmp_path / "drv.F90").write_text("""module drv_mod
+  use, intrinsic :: iso_c_binding, only: C_PTR
+  use zero_size_mod, only: zs_type
+  use zero_size_mod_c_binding, only: project_zs_setup, project_zs_destroy
+  implicit none
+  type(zs_type), target, save :: obj
+contains
+  function make_handle() result(h) bind(C, name="make_handle")
+    type(C_PTR) :: h
+    h = project_zs_setup(obj)
+  end function make_handle
+
+  subroutine free_handle(h) bind(C, name="free_handle")
+    type(C_PTR), value :: h
+    call project_zs_destroy(h)
+  end subroutine free_handle
+end module drv_mod
+""")
+    (tmp_path / "run.cpp").write_text(r"""#include "zero_size_mod.h"
+#include <Eigen/Dense>
+#include <cstdio>
+extern "C" project_zs* make_handle();
+extern "C" void free_handle(project_zs* h);
+int main()
+{
+  project_zs* h = make_handle();
+  Eigen::VectorXd v(3);
+  v.resize(0);                                         // data() == nullptr
+  project_zs_fill(h, 0, nullptr);
+  project_zs_fill(h, 0, v.data());
+  std::printf("%.1f %.1f %d\n", project_zs_total(h, nullptr, 0), project_zs_total(h, v.data(), 0),
+              project_zs_columns(h, 0, nullptr));
+  free_handle(h);
+  return 0;
+}
+""")
+    ff = ["gfortran", "-c", "-g", "-cpp", "-fcheck=all", "-fdefault-real-8", "-fno-realloc-lhs", "-Wall", "-Werror",
+          "-Wno-unused-dummy-argument"]
+    for f in (src, "zero_size_mod_c_binding.F90", "drv.F90"):
+        run(ff + [f], d)
+    run(["g++", "-std=c++17", "-Wall", "-Werror", "-I.", "-I" + SUPPORT, "-I" + EIGEN, "-c", "run.cpp", "-o", "run_cxx.o"], d)
+    run(["g++", "zero_size_mod.o", "zero_size_mod_c_binding.o", "drv.o", "run_cxx.o", "-lgfortran", "-o", "m"], d)
+    assert run_exe(["./m"], d).split("\n")[0] == "2.0 2.0 3"

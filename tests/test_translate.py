@@ -124,8 +124,9 @@ def test_features(out):
     assert "{\n  constexpr auto maxloc = [](const auto& x_) { Eigen::Index i_; x_.maxCoeff(&i_); " \
            "return static_cast<int>(i_) + 1; };\n  constexpr auto minloc = " in argmax
     assert "  int k = maxloc(x.cwiseAbs()) + minloc(x);\n  constexpr auto maxloc2 = " in argmax
-    assert "Eigen::VectorXi idx = maxloc2(a);" in argmax and argmax.count("constexpr auto maxloc =") == 1
-    assert "Eigen::VectorXi one = (Eigen::VectorXi(1) << minloc(x)).finished();" in argmax
+    assert "return std::array<int, 2>{static_cast<int>(r_) + 1, static_cast<int>(c_) + 1}; };" in argmax
+    assert "std::array<int, 2> idx = maxloc2(a);" in argmax and argmax.count("constexpr auto maxloc =") == 1
+    assert "std::array<int, 1> one = {minloc(x)};" in argmax
     assert "else if (maxloc(x) > 2)" in argmax
     assert "text = std::to_string(maxloc(x));" in argmax       # size-1 array printed: the scalar
     assert "if (samples.size() == 0)\n" in cpp and "if (samples.size() > 0) samples.resize(0);" in cpp
@@ -136,18 +137,25 @@ def test_features(out):
     assert "mutable vec work;  //!< scratch space" in hpp and "'work' is translated as an owning array" not in hpp
     assert "if (work.size() == 0) work.resize(max_items);" in cpp and "if (work.size() > 0) work(0) = m;" in cpp
     assert "tmp(0) = static_cast<scalar>(std::rand()) / RAND_MAX;" in cpp
-    # integer arrays: std::vector<int> unless used in array expressions / as vector subscript; interface (public
-    # procedures, components, variables): Eigen, independent of the callers of the run (same with -I)
-    assert "int count_marked(const Eigen::VectorXi& flags);" in hpp and "int count_ones(const std::vector<int>& flags)" in cpp
-    assert "std::vector<int> marks;" in cpp and "Eigen::VectorXi sel;" in cpp
-    assert "std::vector<int> fixed = {1, 0, 1};" in cpp and "const std::vector<int> primes = {2, 3, 5, 7};" in cpp
+    # integer arrays: std::vector<int>; the interface (public procedures, components, variables) always, independent
+    # of the callers of the run (same with -I); locals used in array expressions / as vector subscript: Eigen, unless
+    # linked to a std::vector (then their Eigen uses go through the view asEigen)
+    assert "int count_marked(const std::vector<int>& flags);" in hpp and "int count_ones(const std::vector<int>& flags)" in cpp
+    assert "std::vector<int> marks;" in cpp and "std::vector<int> sel;" in cpp
+    assert "std::vector<int> fixed = {1, 0, 1};" in cpp and "const std::array<int, 4> primes = {2, 3, 5, 7};" in cpp
     assert "marks.resize(m);" in cpp and "std::fill(marks.begin(), marks.end(), 0);" in cpp
     assert "marks[i - 1] = 1;" in cpp and "copy = marks;" in cpp and "fixed = {1, 0, 1};" in cpp
     assert "count_ones(marks) + count_ones(copy) + count_ones(fixed) + count_marked(sel) + primes[3];" in cpp
-    assert "sel = (Eigen::VectorXi(2) << 1, 2).finished();" in cpp and "shifted = (sel.array() + 1).matrix();" in cpp
+    assert "sel = {1, 2};" in cpp and "Eigen::VectorXi shifted = (asEigen(sel).array() + 1).matrix();" in cpp
+    assert "v((asEigen(sel).array() - 1)).sum()) + shifted[0];" in cpp
+    assert "auto asEigen(const C& v)" in cpp and "auto asEigen(C& v)" in cpp
+    body = cpp.split("int fixed_sizes(int k)")[1].split("\n}\n")[0]       # constant size: std::array
+    assert "std::array<int, 3> p = {3, 1, 2};" in body and "std::array<int, nmax> q{};" in body
+    assert "std::fill(q.begin(), q.end(), 0);" in body and "q[p[i] - 1] = q[p[i] - 1] + k;" in body
+    assert "asEigen(q).sum()" in body
     assert "if (!copy.empty()) copy.clear();" in cpp
-    assert "if (flags.size() == 2 || flags.size() == 4 || (n > 0 && n < 2)) n = 0;" in cpp
-    assert "if (!(n == 0 && flags.size() >= 0)) n = 1;" in cpp
+    assert "if (static_cast<int>(flags.size()) == 2 || static_cast<int>(flags.size()) == 4 || (n > 0 && n < 2)) n = 0;" in cpp
+    assert "if (!(n == 0 && static_cast<int>(flags.size()) >= 0)) n = 1;" in cpp
     assert "(Eigen::Array<bool, Eigen::Dynamic, 1>(2) << (n == 0), (n == 1)).finished()" in cpp
     # output statements, string arrays, owned pointers
     assert 'std::fill(lines.begin(), lines.end(), "");' in cpp
@@ -166,7 +174,7 @@ def test_features(out):
     assert "g.blocks(0 + 2 * (1 + 2 * (i + n * (j)))) = " in cpp
     assert "+ g.cells(i, j).total + 2;" in cpp
     assert "if (g.cells(i, j).samples.size() > 0) g.cells(i, j).samples.resize(0);" in cpp    # one-line if
-    assert "tmp = v((order.array() - 1));" in cpp and "v((iperm.array() - 1)) = tmp;" in cpp
+    assert "tmp = v((order.array() - 1));" in cpp and "v((asEigen(iperm).array() - 1)) = tmp;" in cpp
     assert "std::stable_sort(order.begin(), order.end()," in cpp
     assert "g.spare = std::move(tmp);" in cpp
     assert "double accurate_sum(" in cpp
@@ -474,7 +482,7 @@ def test_vector_subscript_of_components_with_lower_bounds(tmp_path):
     path = str(tmp_path / "ns_mod.F90")
     report, _ = translate([path], cfg(), str(tmp_path))
     cpp = (tmp_path / "ns_mod.cpp").read_text()
-    assert "norm_scal = norm_scal_grp_tmp((norm_scal_grp_idx(Eigen::seq(1, Eigen::last)).array() + 1));" in cpp
+    assert "norm_scal = norm_scal_grp_tmp((asEigen(norm_scal_grp_idx)(Eigen::seq(1, Eigen::last)).array() + 1));" in cpp
     assert not report.files[path]["untranslated"]
 
 
@@ -604,10 +612,10 @@ def test_optional_arrays_are_empty_by_default(out, tmp_path):
         "subroutine h(a)\nreal, intent(in) :: a(:)\ncall f(a, s=1.0)\ncall f(a, a)\nend subroutine\nend module\n")
     translate([str(tmp_path / "o_mod.F90")], config.load(), str(tmp_path))
     hpp, cpp = (tmp_path / "o_mod.hpp").read_text(), (tmp_path / "o_mod.cpp").read_text()
-    assert "void f(const vec& a, const vec& w = vec(), const Eigen::VectorXi& idx = Eigen::VectorXi(), " \
+    assert "void f(const vec& a, const vec& w = vec(), const std::vector<int>& idx = std::vector<int>(), " \
            "std::optional<scalar> s = std::nullopt);" in hpp       # public procedure: Eigen integer vector
-    assert "if (w.size() == 0) return;" in cpp and "if (idx.size() > 0) g(w);" in cpp
-    assert "f(a, vec(), Eigen::VectorXi(), 1.0);" in cpp and "f(a, a);" in cpp
+    assert "if (w.size() == 0) return;" in cpp and "if (!idx.empty()) g(w);" in cpp
+    assert "f(a, vec(), std::vector<int>(), 1.0);" in cpp and "f(a, a);" in cpp
 
 
 def test_unwrapped_mutable_wrapper_type(tmp_path):
@@ -915,8 +923,8 @@ def test_unwrapped_type_with_companions(tmp_path):
     c = config.load([os.path.join(SUPPORT, "f2cpp.toml"), str(tmp_path / "x.toml")])
     translate([os.path.join(CORPUS, "unwrap", "blocks_mod.F90")], c, str(tmp_path))
     hpp, cpp = (tmp_path / "blocks_mod.hpp").read_text(), (tmp_path / "blocks_mod.cpp").read_text()
-    assert "  //! the operator\n  std::vector<std::unique_ptr<Op>> arr;\n  //! first row\n  Eigen::VectorXi arr_offset1;\n" \
-           "  //! first column\n  Eigen::VectorXi arr_offset2;" in hpp        # companions of a public component
+    assert "  //! the operator\n  std::vector<std::unique_ptr<Op>> arr;\n  //! first row\n  std::vector<int> arr_offset1;\n" \
+           "  //! first column\n  std::vector<int> arr_offset2;" in hpp        # companions of a public component
     assert "class Block;" not in hpp and "class Block\n" not in hpp and "mutable" not in hpp
     assert "  arr_offset1.resize(n);\n  arr_offset2.resize(n);\n  arr.resize(n);" in cpp
     assert "    arr[i] = std::make_unique<Scale>();\n    arr_offset1[i] = 10 * (i + 1);\n" \
@@ -941,6 +949,22 @@ def test_unwrapped_companions_of_an_existing_class(tmp_path):
     user = (tmp_path / "blocks_user_mod.cpp").read_text()
     assert "for (int i = 0; i < static_cast<int>(b.arr().size()); ++i)" in user
     assert "sum_offsets = sum_offsets + b.arr_offset1()[i];" in user
+
+
+def test_unwrapped_objects_of_a_wrapped_class_through_a_hand_written_accessor(tmp_path):
+    """wrapped owner (-W) with an unwrapped array whose element class is hand-written (cpp) and a configured accessor
+    (hand-written as const std::vector<std::unique_ptr<Op>>&): the objects through it; without: TODO"""
+    u = os.path.join(CORPUS, "unwrap")
+    base = '[types.Block_type]\nunwrap = ["p", "offset1", "offset2"]\n[types.Op_type]\ncpp = "Op"\n'
+    for name, acc in (("a", '[types.Blocks_type]\naccessors = ["arr:ref", "arr_offset1"]\n'), ("n", "")):
+        (tmp_path / f"{name}.toml").write_text(base + acc)
+        c = config.load([os.path.join(SUPPORT, "f2cpp.toml"), str(tmp_path / f"{name}.toml")])
+        translate([os.path.join(u, "blocks_obj_user_mod.F90")], c, str(tmp_path / name),
+                  wrap=[os.path.join(u, "blocks_mod.F90")])
+    user = read((str(tmp_path / "a"),), "blocks_obj_user_mod.cpp")
+    assert "for (int i = 0; i < static_cast<int>(b.arr().size()); ++i)" in user
+    assert "apply_all = apply_all + b.arr()[i]->apply(x) + b.arr_offset1()[i];" in user
+    assert "not translated (unwrapped-object-of-wrapped-class)" in read((str(tmp_path / "n"),), "blocks_obj_user_mod.cpp")
 
 
 def test_named_elements(tmp_path):
@@ -1041,8 +1065,8 @@ def test_unlimited_polymorphic_as_any(tmp_path):
 
 
 def test_int_arrays_same_with_interface_only(tmp_path):
-    """int_arrays = "auto": what other modules see is Eigen::VectorXi, so a caller is the same whether the callee is
-    translated in the run or given with -I (private procedures: std::vector<int> unless linked, see count_ones)"""
+    """int_arrays = "auto": what other modules see is std::vector<int> (decided by the module alone), so a caller is
+    the same whether the callee is translated in the run or given with -I"""
     (tmp_path / "ia_mod.F90").write_text(
         "module ia_mod\n  implicit none\n  private\n  public :: total\ncontains\n"
         "  integer function total(flags)\n    integer, intent(in) :: flags(:)\n    total = ones(flags)\n  end function\n"
@@ -1056,9 +1080,9 @@ def test_int_arrays_same_with_interface_only(tmp_path):
     translate([a, b], cfg(), str(tmp_path / "t"))
     translate([b], cfg(), str(tmp_path / "i"), [a])
     user = read((str(tmp_path / "t"),), "ib_mod.cpp")
-    assert user == read((str(tmp_path / "i"),), "ib_mod.cpp") and "Eigen::VectorXi marks(n);" in user
+    assert user == read((str(tmp_path / "i"),), "ib_mod.cpp") and "std::vector<int> marks(n);" in user
     lib = read((str(tmp_path / "t"),), "ia_mod.cpp")
-    assert "int total(const Eigen::VectorXi& flags)" in lib and "int ones(const Eigen::VectorXi& flags)" in lib
+    assert "int total(const std::vector<int>& flags)" in lib and "int ones(const std::vector<int>& flags)" in lib
 
 
 def test_includes_by_name(tmp_path):
@@ -1184,6 +1208,26 @@ end module op_mod
     assert "a == b" in body and "zero" not in body and "x == 0.0" not in body
 
 
+def test_int_arrays_of_private_types_reachable_from_the_interface(tmp_path):
+    """components of a private type reached through a public component, procedures passed as arguments: interface
+    (Eigen), as with -I"""
+    (tmp_path / "pa_mod.F90").write_text('module pa_mod\n  implicit none\n  private\n  public :: mat_type\n  type :: blk_type\n    integer, allocatable :: row_idx(:)\n  end type\n  type :: mat_type\n    type(blk_type), allocatable :: blk(:)\n  end type\nend module\n')
+    (tmp_path / "pb_mod.F90").write_text('module pb_mod\n  use pa_mod\n  implicit none\ncontains\n  function first(m) result(k)\n    type(mat_type), intent(in) :: m\n    integer :: k\n    k = m%blk(1)%row_idx(1)\n  end function\nend module\n')
+    files = [str(tmp_path / "pa_mod.F90"), str(tmp_path / "pb_mod.F90")]
+    translate(files, cfg(), str(tmp_path / "one"))
+    translate(files[1:], cfg(), str(tmp_path / "sep"), files[:1])
+    assert "std::vector<int> row_idx;" in read((str(tmp_path / "one"),), "pa_mod.hpp")
+    one, sep = read((str(tmp_path / "one"),), "pb_mod.cpp"), read((str(tmp_path / "sep"),), "pb_mod.cpp")
+    assert "m.blk[0].row_idx[0]" in one and one == sep
+    # a private procedure passed as actual argument: signature of the abstract interface
+    (tmp_path / "ca_mod.F90").write_text('module ca_mod\n  implicit none\n  abstract interface\n    integer function pick_fn(idx)\n      integer, intent(in) :: idx(:)\n    end function\n  end interface\ncontains\n  integer function apply_pick(f, n)\n    procedure(pick_fn) :: f\n    integer, intent(in) :: n\n    integer :: v(n), i\n    do i = 1, n\n      v(i) = i\n    end do\n    apply_pick = f(v)\n  end function\nend module\n')
+    (tmp_path / "cb_mod.F90").write_text('module cb_mod\n  use ca_mod\n  implicit none\n  private\n  public :: run\ncontains\n  integer function first(idx)\n    integer, intent(in) :: idx(:)\n    first = idx(1)\n  end function\n  integer function run(n)\n    integer, intent(in) :: n\n    run = apply_pick(first, n)\n  end function\nend module\n')
+    translate([str(tmp_path / "ca_mod.F90"), str(tmp_path / "cb_mod.F90")], cfg(), str(tmp_path / "cb"))
+    assert "int first(const std::vector<int>& idx)" in read((str(tmp_path / "cb"),), "cb_mod.cpp")
+    if shutil.which("g++") and os.path.isdir(EIGEN):
+        cxx((str(tmp_path / "cb"),), "cb_mod")
+
+
 def test_negated_check_conditions(tmp_path):
     """ASSERT / CHK_ARGUMENT: the negated condition in if and message (n < 0, De Morgan); real comparisons stay
     !(x >= 0.0) (NaN); .true. dropped, .false. throws"""
@@ -1295,3 +1339,21 @@ end module long_mod
     assert "  a(Eigen::seq(ib - 1, ie - 1), Eigen::seq(jb - 1, je - 1)) =\n" in cpp
     if shutil.which("g++") and os.path.isdir(EIGEN):
         cxx((d,), "long_mod")
+
+
+def test_interface_independent_of_the_run(tmp_path):
+    """every corpus module translated alone (the others with -I) gives the same C++ as all in one run: what a module
+    shows other modules (e.g. std::vector<int> vs Eigen::VectorXi) depends on the module only"""
+    mods = [os.path.join(CORPUS, f) for f in sorted(os.listdir(CORPUS))
+            if f.endswith(".F90") and f not in ("driver.F90", "legacy_mod.F90")]
+    legacy = os.path.join(CORPUS, "legacy_mod.F90")
+    translate(mods, cfg(), str(tmp_path / "all"), [legacy])
+    differ = []
+    for m in mods:
+        d = tmp_path / os.path.basename(m)
+        translate([m], cfg(), str(d), [legacy] + [o for o in mods if o != m])
+        stem = os.path.basename(m)[:-4]
+        for ext in (".hpp", ".cpp"):
+            if (d / (stem + ext)).exists() and read((str(d),), stem + ext) != read((str(tmp_path / "all"),), stem + ext):
+                differ.append(stem + ext)
+    assert not differ

@@ -200,7 +200,8 @@ def test_reverse_type_fortran_implementation_in_cpp(tmp_path):
     assert "  other_.evaluate(&other_, x.data(), static_cast<int>(x.size()), y.data(), static_cast<int>(y.size()), &ierr);" in cpp
     # no binding label (no global symbol): only the target of a function pointer
     assert "  subroutine wrap_evaluate(this, x, x_n, y, y_n, ierr) bind(C, name=\"\")\n" in b and "wrap_evaluate" not in h
-    assert "    call c_f_pointer(this_c%userData, wrapper)\n    call wrapper%ptr%evaluate(x, y, ierr_f)" in b
+    assert "    call c_f_pointer(this_c%userData, wrapper)\n    x_f => empty_real\n    if (x_n > 0) x_f => x(1:x_n)\n    y_f => empty_real\n" \
+           "    if (y_n > 0) y_f => y(1:y_n)\n    call wrapper%ptr%evaluate(x_f, y_f, ierr_f)" in b
     assert "  subroutine create_Thing_C_from_Fortran(fthing, cthing, ierr)\n" \
            "    type(AbstractThingWrapper_type), target, intent(in) :: fthing\n" \
            "    type(AbstractThing_c), intent(out) :: cthing\n" in b
@@ -323,7 +324,7 @@ def test_reverse_type_constants(tmp_path):
     # wrap_<method>: pointer views (sizes: constants of the struct), positional arguments, PROJECT_CHK_IERR
     assert "  !" + "=" * 80 + "\n  !> check_convergence of a Fortran implementation" in b
     assert "    real(C_REAL), intent(in), target :: state(*)\n" in b and "    real, pointer, contiguous :: state_f(:)\n" in b
-    assert "    state_f => state(1:this_c%stateSize)\n" in b
+    assert "    state_f => empty_real\n    if (this_c%stateSize > 0) state_f => state(1:this_c%stateSize)\n" in b
     sep = "    !" + "-" * 70 + "\n"                 # after the dummies and after the locals
     assert "    integer(C_INT), intent(out) :: ierr\n" + sep + "    type(Thing_c), pointer :: this_c\n" in b
     assert "    logical :: needAnotherIteration_f\n" + sep + "    call c_f_pointer(this, this_c)\n" in b
@@ -954,3 +955,233 @@ def test_generated_declarations_are_documented(tmp_path):
     assert "//! makes things; an entry of the dictionary of makers\n//! factory implemented in C++" in fn
     assert "//! internals of ThingMaker: its C struct\nnamespace ThingMaker_private" in fn
     assert "//! iteration parameters\n//! C++ copy of the Fortran type SolverParams_type" in read((str(tmp_path),), "mysolver_mod.hpp")
+
+
+def test_reverse_type_integer_arrays(tmp_path):
+    """integer arrays of a bidirectional type: std::vector<int> in the C++ virtual; the glue copies from the
+    Fortran memory (intent(in)) and back with a size check (inout); compiles"""
+    (tmp_path / "x.toml").write_text('[types]\nAbstractPicker_type.interop = "bidirectional"\n')
+    c = config.load([os.path.join(SUPPORT, "f2cpp.toml"), str(tmp_path / "x.toml")])
+    translate([], c, str(tmp_path), wrap=[os.path.join(CORPUS, "reverse", "picker_mod.F90")])
+    h, cpp = (tmp_path / "picker_mod.hpp").read_text(), (tmp_path / "picker_mod.cpp").read_text()
+    assert "virtual void pick(const std::vector<int>& idx, std::vector<int>& marks) = 0;" in h
+    assert "std::vector<int> marks_v(marks, marks + marks_n);\n" \
+           "    picker->pick(std::vector<int>(idx, idx + idx_n), marks_v);" in cpp
+    assert "std::copy(marks_v.begin(), marks_v.end(), marks);" in cpp
+    if shutil.which("g++") and os.path.isdir(EIGEN):
+        for f in ("picker_mod", "picker_mod_c_wrapper"):
+            run(["g++", "-std=c++17", "-Wall", "-Werror", "-I.", "-I" + SUPPORT, "-I" + EIGEN, "-c", f + ".cpp",
+                 "-o", f + "_cxx.o"], str(tmp_path))
+
+
+def test_reverse_stored_argument_of_a_derived_type(tmp_path):
+    """stored / temporary argument of a derived wrapped type (reverse/step_counter_mod extends counter_mod): the
+    root's handle helpers (project_Counter_setup / _destroy, class(Counter_type)) and the derived class's
+    wrapFromC (std::unique_ptr<StepCounter>); run: lifetime under valgrind"""
+    d, r = str(tmp_path), os.path.join(CORPUS, "reverse")
+    srcs = [os.path.join(r, f) for f in ("counter_mod.F90", "step_counter_mod.F90", "tracker_mod.F90")]
+    (tmp_path / "x.toml").write_text('[types.Tracker_type]\ninterop = "cpp"\nbindings.attach.stored = ["counter"]\n')
+    c = config.load([os.path.join(SUPPORT, "f2cpp.toml"), str(tmp_path / "x.toml")])
+    report, _ = translate([], c, d, wrap=srcs)
+    hpp, cpp, b = read((d,), "tracker_mod.hpp"), read((d,), "tracker_mod.cpp"), read((d,), "tracker_mod_c_binding.F90")
+    assert "  virtual void attach(std::unique_ptr<StepCounter> counter) = 0;" in hpp
+    assert "  virtual void bump(StepCounter& counter) = 0;" in hpp
+    assert "  use counter_mod_c_binding, only: project_Counter_setup, project_Counter_destroy" in b
+    assert "    this%c%attach_counter = project_Counter_setup(counter)      ! kept by the C++ object" in b
+    assert "    counter_h = project_Counter_setup(counter)      ! temporary handle" in b
+    assert cpp.count("std::unique_ptr<StepCounter> counter_w = StepCounter_private::wrapFromC(*counter);") == 2
+    assert "TODO" not in b and "root type" not in hpp
+    if not (shutil.which("gfortran") and shutil.which("g++") and os.path.isdir(EIGEN)):
+        return
+    (tmp_path / "drv.F90").write_text("""module drv_mod
+  use, intrinsic :: iso_c_binding, only: C_PTR
+  use step_counter_mod, only: StepCounter_type
+  use tracker_mod, only: Tracker_type
+  use tracker_mod_c_binding, only: project_Tracker_wrap
+  implicit none
+  interface
+    function make_cpp() result(c) bind(C, name="make_cpp")
+      import :: C_PTR
+      type(C_PTR) :: c
+    end function make_cpp
+  end interface
+contains
+  subroutine run_fortran() bind(C, name="run_fortran")
+    type(StepCounter_type), pointer :: counter
+    type(StepCounter_type) :: other
+    class(Tracker_type), allocatable :: tracker
+    allocate(counter)                            ! owned by the caller
+    call project_Tracker_wrap(make_cpp(), tracker)
+    call tracker%attach(counter)
+    call tracker%attach(counter)                 ! replaces the stored handle
+    call tracker%track()
+    call tracker%track()
+    call tracker%bump(other)
+    print '(2i3)', counter%count, other%count
+    deallocate(tracker)                          ! the C++ object, then the handle
+    deallocate(counter)
+  end subroutine run_fortran
+end module drv_mod
+""")
+    (tmp_path / "run.cpp").write_text(r"""#include "tracker_mod.hpp"
+#include <memory>
+class MyTracker final : public project::Tracker
+{
+public:
+  void attach(std::unique_ptr<project::StepCounter> counter) override { counter_ = std::move(counter); }
+  void track() override { counter_->step(); }
+  void bump(project::StepCounter& counter) override { counter.step(); }
+
+private:
+  std::unique_ptr<project::StepCounter> counter_;
+};
+extern "C" project_Tracker* make_cpp()
+{
+  auto t = std::make_unique<MyTracker>();
+  project_Tracker* c = project::Tracker_private::toC(*t);
+  t.release(); // NOLINT(bugprone-unused-return-value): owned by the Fortran object
+  return c;
+}
+extern "C" void run_fortran();
+int main()
+{
+  run_fortran();
+  return 0;
+}
+""")
+    ff = ["gfortran", "-c", "-cpp", "-fdefault-real-8", "-fno-realloc-lhs", "-Wall", "-Werror",
+          "-Wno-unused-dummy-argument", "-I" + CORPUS]
+    for f in srcs + ["counter_mod_c_binding.F90", "step_counter_mod_c_binding.F90", "tracker_mod_c_binding.F90",
+                     "drv.F90"]:
+        run(ff + [f], d)
+    gxx = ["g++", "-std=c++17", "-Wall", "-Werror", "-I.", "-I" + SUPPORT, "-I" + EIGEN, "-c"]
+    for f in ("counter_mod.cpp", "step_counter_mod.cpp", "tracker_mod.cpp", "run.cpp"):
+        run(gxx + [f, "-o", f.replace(".cpp", "_cxx.o")], d)
+    objs = [f"{m}.o" for m in ("counter_mod", "step_counter_mod", "tracker_mod", "counter_mod_c_binding",
+                               "step_counter_mod_c_binding", "tracker_mod_c_binding", "drv")]
+    objs += [f"{m}_cxx.o" for m in ("counter_mod", "step_counter_mod", "tracker_mod", "run")]
+    run(["g++"] + objs + ["-lgfortran", "-o", "m"], d)
+    assert run_exe(["./m"], d).split("\n")[0] == "  2  1"
+
+
+def test_reverse_stored_argument_of_a_default_binding(tmp_path):
+    """stored argument of a binding with a Fortran default implementation (2-stage setup): the translated default
+    takes std::unique_ptr and moves it into the component (without accessors: a protected std::unique_ptr member;
+    accessors: getters of the object, not of the std::unique_ptr, the member private); a C++ implementation calls the
+    base implementation first; run: lifetime under valgrind"""
+    d, r = str(tmp_path), os.path.join(CORPUS, "reverse")
+    srcs = [os.path.join(r, f) for f in ("counter_mod.F90", "step_counter_mod.F90", "model_mod.F90")]
+    base = '[types.Counter_type]\naccessors = ["count"]\n' \
+        '[types.Model_type]\ninterop = "cpp"\nbindings.setup.stored = ["counter"]\nconstants = ["maxSteps"]\n'
+    (tmp_path / "p.toml").write_text(base)
+    c = config.load([os.path.join(SUPPORT, "f2cpp.toml"), str(tmp_path / "p.toml")])
+    translate([], c, str(tmp_path / "p"), wrap=srcs)
+    hpp, cpp = read((str(tmp_path / "p"),), "model_mod.hpp"), read((str(tmp_path / "p"),), "model_mod.cpp")
+    assert "  virtual void setup(std::unique_ptr<StepCounter> counter);" in hpp
+    assert "protected:\n  std::unique_ptr<StepCounter> counter;  //!< kept counter (owned wrapper in C++)" in hpp
+    assert "void Model::setup(std::unique_ptr<StepCounter> counter)\n{\n  this->counter = std::move(counter);\n" \
+           "  this->counter->step();  // the dummy after the pointer assignment: the component in C++\n}" in cpp
+    (tmp_path / "x.toml").write_text(base + 'accessors = ["counter:ref"]\n')
+    c = config.load([os.path.join(SUPPORT, "f2cpp.toml"), str(tmp_path / "x.toml")])
+    report, _ = translate([os.path.join(r, "linear_model_mod.F90")], c, d, wrap=srcs)
+    hpp, cpp, b = read((d,), "model_mod.hpp"), read((d,), "model_mod.cpp"), read((d,), "model_mod_c_binding.F90")
+    # a derived class (translated Fortran implementation): the private member only through the checking getter
+    assert "void LinearModel::run()\n{\n  counter().step();\n  track();\n}" in read((d,), "linear_model_mod.cpp")
+    # constants: set by the C++ constructor, const getter (used by the translated default), copied to Fortran
+    assert "  explicit Model(int maxSteps);" in hpp and "  int maxSteps() const;" in hpp
+    assert "if (counter_->count() < maxSteps()) counter_->step();" in cpp and "x%maxSteps = x%c%maxSteps" in b
+    # components without C++ member (neither constants nor stored): reported, comment in the class
+    todo = report.files[srcs[2]]["todo"]
+    assert todo["reverse-component:Model_type%history"] == 1 and not [k for k in todo if "maxSteps" in k]
+    assert "  // TODO(f2cpp): component history: no C++ member; Fortran-only (constants: scalars only)\n" in hpp
+    check = '    if (!counter_) throw std::logic_error("Model::counter: not set (call setup first)");\n'
+    assert "  StepCounter& counter()\n  {\n" + check + "    return *counter_;\n  }\n" in hpp
+    assert "  const StepCounter& counter() const\n  {\n" + check + "    return *counter_;\n  }\n" in hpp
+    assert "#include <stdexcept>" in hpp
+    assert "  std::unique_ptr<StepCounter> counter_;  //!< kept counter (owned wrapper in C++)" in \
+        hpp.split("private:")[1] and "protected:" not in hpp
+    assert "{\n  counter_ = std::move(counter);\n  counter_->step();" in cpp
+    assert "    this%c%setup_counter = project_Counter_setup(counter)      ! kept by the C++ object" in b
+    assert "TODO" not in b and "TODO" not in cpp.split("void Model::setup(")[1]
+    if not (shutil.which("gfortran") and shutil.which("g++") and os.path.isdir(EIGEN)):
+        return
+    (tmp_path / "drv.F90").write_text("""module drv_mod
+  use, intrinsic :: iso_c_binding, only: C_PTR
+  use step_counter_mod, only: StepCounter_type
+  use model_mod, only: Model_type
+  use model_mod_c_binding, only: project_Model_wrap
+  implicit none
+  interface
+    function make_cpp() result(c) bind(C, name="make_cpp")
+      import :: C_PTR
+      type(C_PTR) :: c
+    end function make_cpp
+  end interface
+contains
+  subroutine run_fortran() bind(C, name="run_fortran")
+    type(StepCounter_type), pointer :: counter
+    class(Model_type), allocatable :: model
+    allocate(counter)                            ! owned by the caller
+    call project_Model_wrap(make_cpp(), model)
+    call model%setup(counter)                    ! C++: base setup (keeps, steps) + own step
+    call model%run()                             ! C++: track
+    print '(2i3)', counter%count, model%maxSteps   ! the constant of the C++ constructor
+    deallocate(model)                            ! the C++ object (its wrapper), then the handle
+    deallocate(counter)
+  end subroutine run_fortran
+end module drv_mod
+""")
+    (tmp_path / "run.cpp").write_text(r"""#include "model_mod.hpp"
+#include <cstdio>
+#include <memory>
+class MyModel final : public project::Model
+{
+public:
+  MyModel() : Model(5) {}                   // the constant maxSteps (copied to the Fortran object)
+  void setup(std::unique_ptr<project::StepCounter> counter) override
+  {
+    Model::setup(std::move(counter)); // first stage: the base keeps the counter
+    track();
+  }
+  void run() override { counter().step(); }
+};
+extern "C" project_Model* make_cpp()
+{
+  auto t = std::make_unique<MyModel>();
+  project_Model* c = project::Model_private::toC(*t);
+  t.release(); // NOLINT(bugprone-unused-return-value): owned by the Fortran object
+  return c;
+}
+extern "C" void run_fortran();
+int main()
+{
+  {
+    MyModel m; // getter before setup: exception instead of a null dereference
+    try
+    {
+      m.counter();
+    }
+    catch (const std::logic_error& e)
+    {
+      std::printf("%s\n", e.what());
+      std::fflush(stdout);
+    }
+  }
+  run_fortran();
+  return 0;
+}
+""")
+    ff = ["gfortran", "-c", "-cpp", "-fdefault-real-8", "-fno-realloc-lhs", "-Wall", "-Werror",
+          "-Wno-unused-dummy-argument", "-I" + CORPUS]
+    for f in srcs + ["counter_mod_c_binding.F90", "step_counter_mod_c_binding.F90", "model_mod_c_binding.F90",
+                     "drv.F90"]:
+        run(ff + [f], d)
+    gxx = ["g++", "-std=c++17", "-Wall", "-Werror", "-I.", "-I" + SUPPORT, "-I" + EIGEN, "-c"]
+    run(gxx + ["linear_model_mod.cpp", "-o", "linear_model_mod_cxx.o"], d)
+    for f in ("counter_mod.cpp", "step_counter_mod.cpp", "model_mod.cpp", "run.cpp"):
+        run(gxx + [f, "-o", f.replace(".cpp", "_cxx.o")], d)
+    objs = [f"{m}.o" for m in ("counter_mod", "step_counter_mod", "model_mod", "counter_mod_c_binding",
+                               "step_counter_mod_c_binding", "model_mod_c_binding", "drv")]
+    objs += [f"{m}_cxx.o" for m in ("counter_mod", "step_counter_mod", "model_mod", "run")]
+    run(["g++"] + objs + ["-lgfortran", "-o", "m"], d)
+    assert run_exe(["./m"], d).split("\n")[:2] == ["Model::counter: not set (call setup first)", "  3  5"]

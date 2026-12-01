@@ -20,7 +20,7 @@ owner rule for object arguments.
 """
 import re
 
-from .model import lname, items_of
+from .model import cls, lname, items_of
 from .translate import TODO
 from .config import subst
 
@@ -189,20 +189,22 @@ class ReverseMixin:
                         todo = f"argument {v.cname}: expanded component {comp} ({kind})"
             elif v.base == "type" and not v.rank and a in stored_names:     # stored: kept by the C++ object
                 xt = prog.find_type(v.tname, self.mod)
+                rt = self.root(xt)[0] if xt is not None else None     # derived types: the root's handle helpers
+                wrapped_mods = getattr(prog, "wrapped", ())
                 why = "its type is not parsed (give its module with -W or -w)" if xt is None else \
                     f"{v.tname} is not wrapped (give its module with -W or -w)" \
-                    if xt.module.name not in getattr(prog, "wrapped", ()) else \
-                    f"{v.tname} is not a root type" if not self.is_root(xt) else \
+                    if xt.module.name not in wrapped_mods else \
+                    f"the root type of {v.tname} is not parsed / wrapped (give its module with -W or -w)" \
+                    if rt is None or rt.module.name not in wrapped_mods else \
                     "allocatable" if v.has("allocatable") else \
                     "only for bidirectional types" if objects != "handle" else \
-                    f"binding {bd.spelling} is not deferred" if not bd.deferred else \
                     f'{lt.spelling or lt.name} is not interop = "cpp"' if lt.name not in cfg["wrap_reverse_cpp"] else None
                 if why:
                     todo = f"stored argument {v.cname}: {why}"
                     continue
                 xh, xcls = self.c_type_name(xt), prog.type_name(xt.name, self.mod)
-                setup, destroy = self.c_name(xt, "setup"), self.c_name(xt, "destroy")
-                self.use_binding(xt, [setup, destroy])
+                setup, destroy = self.c_name(rt, "setup"), self.c_name(rt, "destroy")  # class(Root): also derived
+                self.use_binding(rt, [setup, destroy])
                 slot = f"{bd.spelling}_{a}"         # the handle: in the C struct (Fortran only), released by the final
                 stored.append((slot, destroy, xcls, a))
                 c_params.append(f"{xh}* {a}")
@@ -244,13 +246,15 @@ class ReverseMixin:
                 actuals.append(f"{a}_w%{helper['ptr']}")
             elif v.base == "type" and not v.rank:                            # temporary handle
                 xt = prog.find_type(v.tname, self.mod)
-                if xt is None or xt.module.name not in getattr(prog, "wrapped", ()) or not self.is_root(xt) or \
-                        v.has("allocatable") or v.has("pointer"):
-                    todo = f"argument {v.cname}: type {v.tname} is not a wrapped root type"
+                rt = self.root(xt)[0] if xt is not None else None     # derived types: the root's handle helpers
+                wrapped_mods = getattr(prog, "wrapped", ())
+                if xt is None or xt.module.name not in wrapped_mods or rt is None or \
+                        rt.module.name not in wrapped_mods or v.has("allocatable") or v.has("pointer"):
+                    todo = f"argument {v.cname}: type {v.tname} is not a wrapped type (or its root type)"
                     continue
                 xh, xcls = self.c_type_name(xt), prog.type_name(xt.name, self.mod)
-                setup, destroy = self.c_name(xt, "setup"), self.c_name(xt, "destroy")
-                self.use_binding(xt, [setup, destroy])
+                setup, destroy = self.c_name(rt, "setup"), self.c_name(rt, "destroy")
+                self.use_binding(rt, [setup, destroy])
                 c_params.append(f"{xh}* {a}")
                 f_dummies.append(a)
                 f_decls.append(f"type(C_PTR), value :: {a}")
@@ -310,7 +314,17 @@ class ReverseMixin:
                 # passed directly (same kind as the C type, else: compile error; contiguous copy by the compiler)
                 actuals += [a] + ([] if known else [f"int(size({a}), C_INT)"])
                 et = tr.eigen_type(v, 1)
-                if intent == "in":
+                if tr.storage(v) == "stdvec":       # std::vector<int>: a copy of the Fortran array
+                    if intent == "in":
+                        cpp_args.append(f"std::vector<int>({a}, {a} + {a}_n)")
+                    else:
+                        cpp_pre.append(f"std::vector<int> {a}_v({a}_n);" if intent == "out" else
+                                       f"std::vector<int> {a}_v({a}, {a} + {a}_n);")
+                        cpp_args.append(f"{a}_v")
+                        cpp_post += [f"if( static_cast<int>({a}_v.size()) != {a}_n )",
+                                     f'  throw std::length_error("{cls}::{bd.spelling}: dimension of parameter {v.cname} '
+                                     'changed!");', f"std::copy({a}_v.begin(), {a}_v.end(), {a});"]
+                elif intent == "in":
                     cpp_args.append(f"{et}(Eigen::Map<const {et}>({a}, {a}_n))")
                 else:                           # a C++ vector, copied back (the size must not change)
                     cpp_pre.append(f"{et} {a}_v({a}_n);" if intent == "out" else
@@ -811,6 +825,35 @@ class ReverseMixin:
         used.add(name.lower())
         return name
 
+    def dropped_components(self, lt, consts, methods):
+        """components of a reverse type without C++ counterpart (neither constants nor kept stored arguments): the C++
+        object has no such member, the Fortran object keeps its own copy; reported (reverse-component:<type>%<name>),
+        with the translated defaults using them"""
+        from fparser.two.utils import walk
+        from fparser.two import Fortran2003 as F
+        const_names = {v.name for v, _ in consts}
+        users = {}                              # component -> translated default bindings using it
+        for bd, p, _ in methods:
+            if bd.deferred or p is None or p.node is None:
+                continue
+            for ref in walk(p.node, (F.Data_Ref, F.Data_Pointer_Object)):
+                parts = [x for x in ref.items if not isinstance(x, str)]
+                if len(parts) > 1 and cls(parts[0]) == "Name" and lname(parts[0]) == p.pass_arg:
+                    c = parts[1].items[0] if cls(parts[1]) == "Part_Ref" else parts[1]
+                    users.setdefault(lname(c), set()).add(bd.spelling)
+        res = []
+        for n, v in lt.comps.items():
+            if n in const_names or v.stored:
+                continue
+            self.report.add("todo", f"reverse-component:{lt.spelling or lt.name}%{v.cname}")
+            used = sorted(users.get(n, ()))
+            scalar = not v.rank and v.base in ("real", "integer", "logical", "character")
+            res.append(f"component {v.cname}: no C++ member" +
+                       (f", used by the translated {', '.join(used)} (does not compile)" if used else "") +
+                       ("; set once by the constructor: constants = [...] (copied to Fortran), else Fortran-only"
+                        if scalar else "; Fortran-only (constants: scalars only)"))
+        return res
+
     def reverse_types(self):
         return set(self.cfg["wrap_reverse"]) | set(self.cfg["wrap_reverse_factories"])
 
@@ -888,6 +931,8 @@ class ReverseMixin:
         all_methods = methods + cpp_only
         for line in const_todo:
             hpp.emit(1, f"// {TODO}: {line}")
+        for line in self.dropped_components(lt, consts, all_methods):
+            hpp.emit(1, f"// {TODO}: {line}")
         for v, k in consts:                     # constants: const getters (C struct)
             hpp.emit(0, "")
             owner = next(tt for tt in [lt, *self.prog.ancestors(lt)] if v.name in tt.comps)   # inherited: its doc
@@ -895,6 +940,33 @@ class ReverseMixin:
                 hpp.emit(1, f"{self.cfg['doxygen']} {line}".rstrip())
             hpp.emit(1, f"{ctype.get(k) or tr.cpp_type(v)} {v.cname}() const;")
         self.pure_virtuals(hpp, all_methods)
+        holders = [v for v in lt.comps.values() if v.stored]   # components keeping stored arguments (translated defaults)
+        acc = self.cfg["accessors"].get(lt.name, {})
+        docs = self.component_docs(lt)
+        for v in holders:                       # accessors: the object (not the std::unique_ptr), the member private
+            if v.name not in acc:
+                continue
+            get, mode = acc[v.name][0] or subst(self.cfg["member_getter_name"], name=v.cname), acc[v.name][1]
+            member = subst(self.cfg["member_name"], name=v.cname)
+            ty = self.prog.type_name(v.tname, self.mod)
+            check = f'if (!{member}) throw std::logic_error("{cls}::{get}: not set (call {v.stored_by} first)");'
+            doc = " ".join(docs.get(v.name, [])) or f"the kept {v.cname}"
+            hpp.emit(0, "")
+            for const in ((False, True) if mode == "ref" else (True,)):
+                text = f"{doc}" + (" (const version)" if const and mode == "ref" else "")
+                hpp.emit(1, f"{self.cfg['doxygen']} {text}; std::logic_error if {v.stored_by} was not called")
+                hpp.emit(1, f"{'const ' if const else ''}{ty}& {get}(){' const' if const else ''}")
+                hpp.emit(1, "{")
+                hpp.emit(2, check)
+                hpp.emit(2, f"return *{member};")
+                hpp.emit(1, "}")
+        if [v for v in holders if v.name not in acc]:
+            hpp.emit(0, "")
+            hpp.emit(0, "protected:")
+            for v in holders:
+                if v.name not in acc:
+                    doc = " ".join(docs.get(v.name, [])) or f"the kept {v.cname} (owned wrapper)"
+                    hpp.emit(1, f"{tr.cpp_type(v)} {v.cname};  //!< {doc}")
         hpp.emit(0, "")
         hpp.emit(0, "private:")
         for bd, _, m in live:
@@ -904,6 +976,10 @@ class ReverseMixin:
             hpp.emit(1, "//! internal wrapper for the destruction (the object is owned by the caller)")
             hpp.emit(1, f"static void destroy_wrapper({ht}* self) noexcept;")
         hpp.emit(1, f"std::unique_ptr<{ht}> c_;  //!< the C struct of this object")
+        for v in holders:                       # with accessors: private
+            if v.name in acc:
+                doc = " ".join(docs.get(v.name, [])) or f"the kept {v.cname} (owned wrapper)"
+                hpp.emit(1, f"{tr.cpp_type(v)} {subst(self.cfg['member_name'], name=v.cname)};  //!< {doc}")
         for v in strings:
             hpp.emit(1, f"std::string {v.cname}_;  //!< constant {v.cname} (the C struct points to it)")
         if factory is not None:
@@ -1149,7 +1225,9 @@ class ReverseMixin:
                     dummies.append(a)
                     decls.append(f"{self.f_type(v)}, intent({intent}), target :: {a}(*)")
                     locals_.append(f"{self.fortran_decl(v)}, pointer, contiguous :: {a}_f(:)")   # Fortran kind (= C kind)
-                    pre.append(f"{a}_f => {a}(1:{known[0].replace('obj%', 'this_c%')})")   # constants in the struct
+                    size = known[0].replace("obj%", "this_c%")          # constants in the struct
+                    empty = empty_target(v, self.f_type(v), locals_)
+                    pre += [f"{a}_f => {empty}", f"if ({size} > 0) {a}_f => {a}(1:{size})"]
                     call[key] = f"{a}_f"
                     cpp_pre += [f"{cn}.resize({n});"] if intent == "out" else \
                         [f"if( {cn}.size() != {n} )", "  throw std::invalid_argument(\"" +
@@ -1158,8 +1236,11 @@ class ReverseMixin:
                 else:
                     dummies += [a, f"{a}_n"]
                     sizes.append(f"integer(C_INT), value :: {a}_n")
-                    decls.append(f"{self.f_type(v)}, intent({intent}) :: {a}({a}_n)")
-                    call[key] = a
+                    decls.append(f"{self.f_type(v)}, intent({intent}), target :: {a}(*)")
+                    locals_.append(f"{self.fortran_decl(v)}, pointer, contiguous :: {a}_f(:)")
+                    empty = empty_target(v, self.f_type(v), locals_)
+                    pre += [f"{a}_f => {empty}", f"if ({a}_n > 0) {a}_f => {a}(1:{a}_n)"]
+                    call[key] = f"{a}_f"
                     cpp_args += [f"{cn}.data()", f"static_cast<int>({cn}.size())"]
             elif v.base == "type" and v.tname == "*" and not v.rank and \
                     (intent == "out" and v.has("allocatable") or intent == "in"):     # Fortran data for C++
@@ -1249,3 +1330,13 @@ class ReverseMixin:
         if sp.lower().startswith(pre.lower() + "_"):
             return f"{sp[:len(pre) + 1]}c_wrapper_{sp[len(pre) + 1:]}"
         return f"{pre}_c_wrapper_{sp}"
+
+
+def empty_target(v, ftype, decls):
+    """name of the zero-size target for arrays of v's type (declared once in decls): C callers may pass null pointers
+    for zero-size arrays, a pointer to x(1:0) would be built from that address"""
+    name = f"empty_{v.base}"
+    decl = f"{ftype}, target :: {name}(0)      ! C callers may pass null pointers for zero-size arrays"
+    if decl not in decls:
+        decls.append(decl)
+    return name

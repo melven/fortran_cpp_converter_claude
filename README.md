@@ -47,7 +47,7 @@ entries are printed).
 | `[project]` | `namespace` (default `project`), `namespace_map` (`[[module-regex, "child"], ...]`: child namespaces), `includes` (in every header; must provide `scalar`, `vec`, `mat`), `constructor_bindings` (`["configure"]`), `destructor_bindings` (`["finalize"]`), `error_arg` (`"ierr"`), `error_success` (`["0"]`), `drop_args` (names of `class(*)` user data dummies), `strict` (internal errors stop the run) |
 | `[macros]` | `prefix` (default: the outer namespace in upper case), `include` (the Fortran include file of the macros: generated Fortran then uses `<P>_CHK_IERR`, `<P>_CHK_ARGUMENT`, `<P>_ASSERT(.false., ierr)`; dropped in C++); `[macros.NAME]`: `fortran` (replacement before parsing), `cpp` (C++ statement of the call it becomes) |
 | `[prepass]` | `patches = [[regex, replacement], ...]`; `defined` / `undefined` (macro names, e.g. `["__INTEL_COMPILER"]`): `#if` / `#ifdef` / `#ifndef` / `#elif` blocks are resolved before parsing if the condition has the same value for all other macros (`defined(A) || defined(B)` with `A` in `defined`; comparisons such as `X > 1` stay) |
-| `[map]` | `kinds`, `constants`, `includes` (Fortran `#include` → C++, `""`: dropped), `functions` (function / subroutine → C++ function or template), `calls` (call → C++ statement; glob patterns), `interfaces` (abstract interface → C++ type), `headers` (C++ name → include, added to the `.hpp` / `.cpp` whose code uses the name, also from templates; whole words: `Logger = '"project_logging.hpp"'`) |
+| `[map]` | `kinds`, `constants`, `includes` (Fortran `#include` → C++, `""`: dropped), `functions` (function / subroutine → C++ function or template), `calls` (call → C++ statement; glob patterns), `interfaces` (abstract interface → C++ type), `headers` (C++ name → include, added to the `.hpp` / `.cpp` whose code uses the name, also from templates; whole words: `Logger = '"project_logging.hpp"'`), `int_arrays` (`"Grid_type%idx" = "Eigen::VectorXi"`: C++ type of a rank-1 integer component, `std::vector<int>` or `Eigen::VectorXi`; applies in every run, so use one config for all runs; linked arrays of the other type: copy with review note `int-array-conflict`) |
 | `[tests]` | `extensions` (`[".pf", ".pfunit"]`), `modules` (test framework modules), `includes` |
 | `[wrap]` | `string_in`, `string_out` (string helpers of the project) |
 | `[modules.M]` | `header` (header of a module that is not translated, or output name of a translated one; `""`: no include, no missing-module warning), `exclude` (names not emitted, glob patterns; `M` may be a pattern) |
@@ -106,7 +106,7 @@ Templates use `{placeholders}` (no brace escaping); unknown placeholders are err
 | generic interface / generic binding (`generic :: solve => solve_a, solve_b`) | overloads named `solve`; a call is matched to the specific procedure by number, keywords, rank and type of the arguments |
 | `real` / `real(kind=8)` | `scalar` / `map.kinds` entry (`double`) |
 | `real` array rank 1 / 2 | `vec` / `mat` |
-| integer array rank 1 | `std::vector<int>` if it is only indexed, sized, filled, copied or passed on; `Eigen::VectorXi` if it is used in array expressions, sections, as vector subscript, passed to unknown procedures, or visible to other modules (dummies / results of public procedures and of methods of public types, public components, public module variables: the same with and without `-I`) (style `int_arrays = "eigen"`: always); elements are always `v[i]` (valid for both types) |
+| integer array rank 1 | `std::vector<int>`: always for what other modules see (dummies / results of public procedures and of methods of public types, procedures passed as arguments, public module variables, public / accessor components of every type reachable from these, also private ones; decided by the module alone: the same with `-I` and `-W`), and for other arrays unless they are used in Eigen operations (array expressions, sections, vector subscripts): then `Eigen::VectorXi` if not linked (actual / dummy, assignment) to a `std::vector`. Eigen operations on a `std::vector` go through a generated view `asEigen(v)` (`Eigen::Map`, no copy), Eigen results into a `std::vector` through `toVector(...)` (style `int_view`, `int_copy`). Elements: `v[i]`. Constant size (literal or named constant, not a dummy / allocatable / pointer; linked arrays: all the same size): `std::array<int, N>`, also with Eigen uses (style `std_array = false`: off). Components of wrapped (`-W`) types: `Eigen::Map` (accessors). Style `int_arrays = "eigen"`: always `Eigen::VectorXi` |
 | numeric array rank 3 | `std::vector<mat>`: `a(:, :, i)` → `a[i - 1]` |
 | array of objects, rank 1 / 2 | `std::vector<T>` / `Eigen::Array<T, Dynamic, Dynamic>`: `b(i, j)%m(k, l)` → `b(i - 1, j - 1).m(k - 1, l - 1)` |
 | any array of rank ≥ 4 (objects: ≥ 3) | flat `vec` / `std::vector<T>` with explicit column-major index and a TODO; extents from the declaration or an `allocate` in the module |
@@ -130,7 +130,7 @@ Templates use `{placeholders}` (no brace escaping); unknown placeholders are err
 | elementwise `*`, `/`, `**`, array ± scalar, `where (m) a = b` | `cwiseProduct`, `.array()` expressions, `select` |
 | `do`, `do while`, `if`, `select case`, `exit`, `cycle` | `for`, `while`, `if` / `else if` chains, `break`, `continue` |
 | `any([a, b, c])`, `all([a, b])` | `a \|\| b \|\| c`, `a && b` |
-| `maxloc(x, 1)`, `maxloc(a)` (also `minloc`) | helper lambda `constexpr auto maxloc` / `minloc` / `maxloc2` (around `maxCoeff(&i)`, 1-based result), defined before the first statement using it, again only where that scope is closed; a size-1 result printed (`str`, `write`): the scalar |
+| `maxloc(x, 1)`, `maxloc(a)` (also `minloc`) | helper lambda `constexpr auto maxloc` / `minloc` / `maxloc2` (`std::array<int, 2>`) (around `maxCoeff(&i)`, 1-based result), defined before the first statement using it, again only where that scope is closed; a size-1 result printed (`str`, `write`): the scalar |
 | array with a constant lower bound (`c(0:n)`, `c(-1:)`, `allocate(c(-1:n))`) | index shifted by the bound: `c(k)` → `c(k)` resp. `c(k + 1)`, also for vector subscripts: `c(idx)` → `c((idx.array() + 1))`; variable lower bounds get a TODO |
 | `lbound(a, d)` / `ubound(a, d)` | Fortran values: declared lower bound / `size + lower - 1` (indices are shifted at each use) |
 | members with `accessors` (`[types.solver_type] accessors = ["n", "tol:set", "x:ref"]`) | protected `n_` (private in final classes) with public `int n() const`, `void tol(scalar value)`, `vec& x()`; own and derived methods use `n_`, other code the accessors (see [Configuration](#configuration)) |
@@ -308,6 +308,9 @@ LinearThingFactory_type.instance = "linear"    # translated factories: global in
 - abstract C struct `project_AbstractThing`: one function pointer per binding (the struct is the first
   argument), `destroy`, `userData` (the implementation: C++ or Fortran object); for C++ objects set by the
   C++ constructor
+- other components of a reverse type (neither `constants` nor kept stored arguments) have no C++ member (the Fortran
+  object keeps its own copy): reported (`reverse-component:<type>%<component>`), a TODO comment in the C++ class,
+  naming the translated defaults that use them
 - `constants` (`[types.Thing_type] constants = ["stateSize"]`, real / integer / logical / character scalars, also inherited components;
   first in the C struct): C struct members set by the
   C++ constructor (`explicit Thing(int stateSize)`), const getters `stateSize()` (used by translated defaults),
@@ -319,9 +322,16 @@ LinearThingFactory_type.instance = "linear"    # translated factories: global in
   documentation `dimension (this\%stateSize)`): no `_n` argument; Fortran checks `size(x)` (`ierr = -1`, or
   with `[macros] include = "project_macros.h"`: `PROJECT_CHK_ARGUMENT(size(x) == this%n, ierr)`
   with the include right after the `module` statement (it may contain `use` statements); without error flag `error stop`), C++ maps with `stateSize()`; `CWrapperThing` checks inputs (`std::invalid_argument`)
-  and resizes outputs; otherwise the size is passed (`x, x_n`)
-- stored arguments (`[types.T.bindings.attach] stored = ["counter"]`, deferred bindings of `interop = "cpp"` types,
-  wrapped root types): C++ gets `std::unique_ptr<Counter> counter` (the wrapper, to keep; not the Fortran object,
+  and resizes outputs; otherwise the size is passed (`x, x_n`); integer arrays: `std::vector<int>` in the C++ virtual,
+  copied from the Fortran memory (`intent(in)`) and back with a size check (`out` / `inout`)
+- stored arguments (`[types.T.bindings.attach] stored = ["counter"]`, bindings of `interop = "cpp"` types (with a Fortran
+  default: the translated default moves the `std::unique_ptr` into the component it pointer-assigns, a protected
+  `std::unique_ptr` member of the C++ base; with `accessors = ["counter"]` / `["counter:ref"]`: getters of the object
+  `const StepCounter& counter() const` / `StepCounter& counter()` (not of the `std::unique_ptr`; `std::logic_error`
+  if the binding was not called yet), the member private `counter_` (used directly only in the class itself;
+  derived classes, also translated Fortran implementations, use the getter); later uses of the dummy: the member; C++
+  implementations call the base first: `Model::setup(std::move(counter))`),
+  wrapped types, also derived ones: the root's `project_<Root>_setup` / `_destroy`, the class's own `wrapFromC`): C++ gets `std::unique_ptr<Counter> counter` (the wrapper, to keep; not the Fortran object,
   which the caller owns and which must outlive the C++ object); the bridge keeps the handle in the C struct
   (`attach_counter`, Fortran only), releases the previous one after the next call and the last one in the final,
   after the C++ object
@@ -329,7 +339,7 @@ LinearThingFactory_type.instance = "linear"    # translated factories: global in
   `create_Thing_C_from_Fortran(fthing, cthing, ierr)` (`fthing`: `AbstractThingWrapper_type` with
   `class(AbstractThing_type), pointer :: ptr`; `cthing` intent(out), stored by the caller) sets the function
   pointers to the private `bind(C, name="")` routines `wrap_<method>` (arrays of known size: pointer views
-  `x_f => x(1:this_c%n)`; positional actual arguments; with the macro include:
+  `x_f => x(1:this_c%n)`, for size 0 a local zero-size target (C may pass null pointers); positional actual arguments; with the macro include:
   `PROJECT_CHK_IERR(call wrapper%ptr%f(..., ierr), ierr)`, also for the calls of forward-wrapped methods,
   and `PROJECT_ASSERT(.false., ierr)` as the error statement of generated Fortran
   (wrong object type, wrong `class(*)` data; default `ierr = -1` + `return`); no global symbol; plain `bind(C)`
@@ -479,7 +489,10 @@ arr_offset1, arr_offset2;`, `arr(i)%offset1` → `arr_offset1[i - 1]`, `arr(i)%p
 `allocate(arr(n))` / `deallocate(arr)` resize / clear all of them. Not for dummy arguments; whole
 elements (`arr(i)` as an object) are not translated. Classes that stay in Fortran or exist in C++: `b%arr(i)%offset1` → `b.arr_offset1()[i - 1]`
 (getter from `accessors` or the wrapped class); for a wrapped class without getter of `arr`,
-`size(b%arr)` uses the first companion (`b.arr_offset1().size()`).
+`size(b%arr)` uses the first companion (`b.arr_offset1().size()`). The objects (`b%arr(i)%p%f()`) of a wrapped
+class: only through a listed accessor (hand-written, `const std::vector<std::unique_ptr<Op>>& arr() const`) and a
+hand-written element class (`[types.Op_type] cpp = "Op"`): `b.arr()[i - 1]->f()`; else TODO
+`unwrapped-object-of-wrapped-class`.
 ## Arguments that are several parameters in C++
 
 `expand` turns a dummy argument of a (not translated) type into several C++ parameters:

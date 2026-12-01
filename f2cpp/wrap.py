@@ -18,7 +18,7 @@ from fparser.two import Fortran2003 as F
 from .emit import ModuleEmitter, BANNER, squeeze, strip_blank, today
 from .model import cls, lname, items_of
 from .translate import TODO, Untranslatable, FORTRAN_SEPARATORS
-from .reverse import ReverseMixin
+from .reverse import ReverseMixin, empty_target
 from .config import subst
 
 
@@ -759,12 +759,15 @@ class WrapEmitter(ReverseMixin, ModuleEmitter):
                 elif v.rank == 1:                 # a pointer view of the Fortran kind (= C kind) and size
                     decls.append(f"{self.f_type(v)}, intent({intent}), target :: {a}(*)")
                     decls.append(f"{self.fortran_decl(v)}, pointer, contiguous :: {a}_f(:)")
-                    pre.append(f"{a}_f => {a}(1:{dims[0]})")
+                    empty = empty_target(v, self.f_type(v), decls)
+                    pre += [f"{a}_f => {empty}", f"if ({dims[0]} > 0) {a}_f => {a}(1:{dims[0]})"]
                     call.append(f"{a}={a}_f")
                 else:
                     decls.append(f"{self.f_type(v)}, intent({intent}), target :: {a}(*)")
                     decls.append(f"{self.fortran_decl(v)}, pointer, contiguous :: {a}_2d(:, :)")   # Fortran kind
-                    pre.append(f"{a}_2d(1:{dims[0]}, 1:{dims[1]}) => {a}(1:({dims[0]}) * ({dims[1]}))")
+                    empty, n = empty_target(v, self.f_type(v), decls), f"({dims[0]}) * ({dims[1]})"
+                    pre += [f"{a}_2d(1:{dims[0]}, 1:{dims[1]}) => {empty}",       # zero-size, the shape kept
+                            f"if ({n} > 0) {a}_2d(1:{dims[0]}, 1:{dims[1]}) => {a}(1:{n})"]
                     call.append(f"{a}={a}_2d")
                 # C++: the C interface has no sizes -> out arrays get the size of the Fortran check,
                 # the others are checked before the call (the binding would read / write past the end)
@@ -1248,6 +1251,8 @@ class WrapEmitter(ReverseMixin, ModuleEmitter):
                             size = f"{src}_size"
                         if kind in ("fixed", "array") and tr.storage(w) == "eigen":
                             cpp.emit(1, f"{dst} = Eigen::Map<const {tr.eigen_type(w, 1)}>({src}, {size});")
+                        elif kind in ("fixed", "array") and w.arr_n is not None:
+                            cpp.emit(1, f"std::copy({src}, {src} + {size}, {dst}.begin());")
                         elif kind in ("fixed", "array"):
                             cpp.emit(1, f"{dst}.assign({src}, {src} + {size});")
                         else:
@@ -1808,11 +1813,14 @@ def register_accessors(prog, wrapped):
                 prog.implicit_accessors.add(t.name)
             listed = listed or {"*": (None, "ref")}
             acc = {}
-            if t.name in reverse:               # implemented in C++: only the constants (also inherited ones)
-                listed = {}
+            if t.name in reverse:               # implemented in C++: the constants (also inherited ones) and the
+                listed = {n: e for n, e in listed.items() if getattr(t.comps.get(n), "stored", False)}  # stored
             for v in t.comps.values():
                 ent = listed.get(v.name) or listed.get("*")
-                if ent is not None and comp_public(t, v) and v.name not in consts:
+                if ent is not None and (comp_public(t, v) or v.stored) and v.name not in consts:
+                    if v.stored and ent[1] == "set":
+                        raise SystemExit(f"f2cpp: [types.{t.name}] accessors: {v.name} keeps a stored argument: "
+                                         "get or ref (it is set by its binding)")
                     acc[v.name] = (ent[0], "set" if v.base == "logical" and ent[1] == "ref" else ent[1])
             for n in consts:
                 acc[n] = ((listed.get(n) or (None,))[0], "get")

@@ -40,6 +40,7 @@ class X:
     fwd: str = None          # optional dummy: the std::optional object itself
     neg: object = None       # the negated expression, if it has a simpler form than !(...)
     one: object = None       # array of size 1 (maxloc of a vector): the scalar element
+    stdc: bool = False       # value of a std::array / std::vector<int> (not a variable), e.g. maxloc2(a)
     on_this: bool = False    # member of the object the method is called on
     obj: bool = False        # element of std::vector<mat>: a real matrix object, not a block
     uptr_elem: bool = False  # element of a std::vector<std::unique_ptr<T>> (unwrapped type)
@@ -149,6 +150,7 @@ class Translator:
         self.dead = set()          # id of assignments whose value is never read (emit.dead_assignments): dropped
         self.dead_kept = set()     # the same with possible side effects: kept, review note
         self.dead_lines = set()    # source lines of removed assignments (their trailing comments are dropped)
+        self.moved = {}            # id(stored dummy) -> X of the component it was moved into
         self.loop_decl = set()     # ... declared in the for statement
         self.body_decl = {}        # id(assignment) -> variable declared there (loop body, emit.loop_body_decl)
         self.shift = {}            # loop variable -> offset: Fortran value = C++ value + offset
@@ -331,7 +333,7 @@ class Translator:
         if v.rank == 0:
             if v.base == "procedure":
                 return "scalar"
-            if v.base == "type" and v.has("allocatable") and v.tname != "*":     # class(*): std::any
+            if v.base == "type" and (v.has("allocatable") or v.stored) and v.tname != "*":     # class(*): std::any
                 return "uptr"
             return "ptr" if v.has("pointer") else "scalar"
         if v.int_vec:
@@ -400,6 +402,8 @@ class Translator:
             self.report.add("todo", "flat-array")
             return self.eigen_type(v, 1) if v.base not in ("type", "character") else f"std::vector<{e}>"
         t = self.leaf_type(v)
+        if st == "stdvec" and v.arr_n is not None:         # constant size
+            return f"std::array<{t}, {self.ref(v.arr_n).code}>"
         for _ in range(self.nest(v)[0]):
             t = f"std::vector<{t}>"
         return t
@@ -410,6 +414,8 @@ class Translator:
         const = v.intent == "in"
         if v.base == "procedure":
             return f"const std::optional<{t}>&" if v.opt_kind else f"const {t}&"
+        if v.stored:                            # stored argument: the wrapper, owned from now on
+            return t
         if v.opt_kind == "empty":
             return f"const {t}&"
         if v.opt_kind == "optional":
@@ -429,10 +435,45 @@ class Translator:
 
     # ------------------------------------------------------------------ expressions
     def expr(self, node):
-        """translate an expression; an integer array used here needs to be an Eigen vector"""
+        """translate an expression; an integer array used here needs to be an Eigen vector (a std::vector<int>:
+        its Eigen view)"""
         x = self.ref(node)
+        if self.int_std(x):
+            return self.view(x)
         self.touch(x)
         return x
+
+    def int_std(self, x):
+        """x is a whole std::vector<int> (variable or function result)"""
+        if x.rank != 1 or x.base != "integer":
+            return False
+        if x.stdc:
+            return True
+        if x.var is not None:
+            return x.whole and self.storage(x.var) == "stdvec"
+        return x.res_var is not None and self.storage(x.res_var) == "stdvec"
+
+    def int_conflict(self, x, v):
+        """review note: whole integer arrays of different types (std::vector / Eigen) are linked, a copy is made"""
+        w = x.var if x.whole else None
+        if w is None or not self.int_array(w):
+            return
+        kind = {True: "std::vector<int>", False: "Eigen::VectorXi"}
+
+        def label(u):
+            for m in self.prog.modules.values():
+                for t in m.types.values():
+                    if any(c is u for c in t.comps.values()):
+                        return f"{t.spelling or t.name}%{u.cname}"
+            p = next((p for p in self.scope_chain() if any(c is u for c in p.vars.values())), None)
+            return f"{p.cname}::{u.cname}" if p is not None else u.cname
+        self.note("int-array-conflict", f"{label(w)} ({kind[self.storage(w) == 'stdvec']}) and {label(v)} "
+                                        f"({kind[self.storage(v) == 'stdvec']}): copy; one type via [map.int_arrays]")
+
+    def view(self, x):
+        """Eigen view (Eigen::Map, no copy) of a std::vector<int>"""
+        return X(f"{self.cfg['int_view']}({x.raw or x.code})", x.rank, x.base, 100, x.var, x.tname,
+                 whole=x.whole, res_var=x.res_var)
 
     @staticmethod
     def int_array(v):
@@ -489,6 +530,8 @@ class Translator:
         if local is None and n in self.cfg["constant_map"]:        # local names hide the mapping
             return X(self.cfg["constant_map"][n])
         v = self.lookup(n)
+        if v is not None and id(v) in self.moved:   # stored argument after its move: the component keeping it
+            return self.moved[id(v)]
         if v is not None and v.named_elements:  # the whole array: braced list of the element variables
             k = self.named_count(v)
             lst = self.cfg["named_element_lists"].get(v.tname, "")
@@ -683,8 +726,11 @@ class Translator:
     def own_member(self, owner, td, n, on_this):
         """component n with accessors, used in a method of the class declaring it (or a derived one): the data
         member itself, if that class is translated in this run (not wrapped, not an existing C++ class)"""
-        return owner is not None and on_this and self.in_class_of(td, n) and \
-            owner.module.name in getattr(self.prog, "translated", ()) and owner.name not in self.cfg["type_map"]
+        if owner is not None and getattr(owner.comps.get(n), "stored", False):    # private member: only its class
+            mp = self.method_proc()
+            return on_this and mp is not None and mp.method_of == owner.name
+        return owner is not None and on_this and self.in_class_of(td, n) and owner.name not in self.cfg["type_map"] and \
+            owner.module.name in getattr(self.prog, "translated", ())
 
     def in_class_of(self, td, n):
         """the current method belongs to the type that declares component n of td or to a type derived from it"""
@@ -786,7 +832,9 @@ class Translator:
             else:
                 self.used_member(td, n, comp)
                 acc = ent[0] if ent else None
-                if comp.elem_uptr and td.module.name in getattr(self.prog, "wrapped", ()):
+                hand = acc is not None and comp.tname in self.cfg["type_map"] and \
+                    getattr(ent[3], "name", None) not in getattr(self.prog, "implicit_accessors", ())  # listed, class: by hand
+                if comp.elem_uptr and td.module.name in getattr(self.prog, "wrapped", ()) and not hand:
                     # objects of an unwrapped type in a wrapped (Fortran) class: only the companions exist
                     nxt = parts[parts.index(p) + 1] if p is not parts[-1] else None
                     nn = lname(nxt.items[0] if cls(nxt) == "Part_Ref" else nxt) if nxt is not None else None
@@ -981,6 +1029,13 @@ class Translator:
         base = par(x)
         res = X("", 0, v.base, 100, v, v.tname)
         depth, lr = self.nest(v)
+        if v.base == "integer" and v.rank == 1 and cls(subs[0]) != "Subscript_Triplet":
+            k, c = self.sub_code(subs[0], lbs[0])
+            if k == "idx":                      # v[i]: std::vector<int>, Eigen::VectorXi and Eigen::Map
+                res.code = f"{base}[{c}]"
+                return res
+        if st == "stdvec" and v.base == "integer" and v.rank == 1:     # section: on the Eigen view
+            base, depth, st = self.view(x).code, 0, "eigen"
         if depth:
             trail = [self.sub_code(s, lb) for s, lb in zip(subs[lr:], lbs[lr:], strict=True)]
             full = all(cls(s) == "Subscript_Triplet" and s.items == (None, None, None) for s in subs[:lr])
@@ -1018,8 +1073,6 @@ class Translator:
             res.code = f"{base}.middleRows({seg[0][0]}, {seg[0][1]})"
         elif len(sc) == 2 and seg[1] and kinds[0] == "all":
             res.code = f"{base}.middleCols({seg[1][0]}, {seg[1][1]})"
-        elif len(sc) == 1 and kinds[0] == "idx" and v.base == "integer":
-            res.code = f"{base}[{sc[0][1]}]"   # works for std::vector<int> and Eigen::VectorXi (either declaration)
         elif len(sc) == 1:
             res.code = base if kinds[0] == "all" else f"{base}({sc[0][1]})"
         elif kinds == ["all", "all"]:
@@ -1248,6 +1301,13 @@ class Translator:
             else:
                 x = self.expr(given[d])
             code = self.matrix(x)
+            if self.int_array(dv) and self.storage(dv) == "stdvec" and x.rank == 1 and \
+                    (not self.int_std(x) or (x.var is not None and x.var.arr_n is not None and dv.arr_n is None)):
+                self.int_conflict(x, dv)
+                if dv.intent != "in":           # Eigen section / Map / std::array passed to std::vector<int>&
+                    raise Untranslatable("int-array-argument")
+                code = f"std::vector<int>({code}.begin(), {code}.end())" if self.int_std(x) else \
+                    f"{self.cfg['int_copy']}({code})"
             passes_handle = dv.ptr_like and not dv.opt_kind       # unique_ptr& / pointer& dummy
             if x.rank > 0 and dv.rank > 0 and dv.intent != "in" and self.storage(dv) == "eigen" and \
                     not (x.whole or (x.obj and "(" not in code.split("]")[-1] and "." not in code.split("]")[-1])):
@@ -1788,6 +1848,17 @@ class Translator:
         if lhs.rank > 0 and rhs.rank == 0:
             raise Untranslatable("array=scalar:" + (self.storage(v) if v is not None else "unknown"))
         code = self.matrix(rhs)
+        if self.int_array(v) and lhs.whole and rhs.rank == 1 and self.storage(v) == "stdvec" and rhs.one is not None:
+            code = f"{{{rhs.one.code}}}"                         # one element: one = {minloc(x)}
+        elif self.int_array(v) and lhs.whole and rhs.rank == 1:
+            if self.storage(v) == "stdvec" and v.arr_n is not None and not self.int_std(rhs):
+                target = self.view(lhs).code                    # Eigen expression -> std::array (same size)
+            elif self.storage(v) == "stdvec" and not self.int_std(rhs):
+                self.int_conflict(rhs, v)
+                code = f"{self.cfg['int_copy']}({code})"        # Eigen expression -> std::vector<int>
+            elif self.storage(v) != "stdvec" and self.int_std(rhs):
+                self.int_conflict(rhs, v)
+                code = self.view(rhs).code                      # std::vector<int> -> Eigen
         if lhs.rank > 0 and v is not None and self.storage(v) in ("eigen", "vec3", "flat") and \
                 v.base != "character":
             alias = self.aliasing(lhs_n, rhs_n)
@@ -1886,8 +1957,11 @@ class Translator:
                 self.emit(ind, f"{name}.reset();")
                 return
             if rhs.var is not None and rhs.whole and self.storage(rhs.var) == "uptr":
-                self.note("pointer", "ownership is transferred (Fortran: both pointers refer to the object)")
-                self.emit(ind, f"{name} = std::move({rhs.raw});")
+                if not rhs.var.stored:
+                    self.note("pointer", "ownership is transferred (Fortran: both pointers refer to the object)")
+                self.emit(ind, f"{name} = std::move({rhs.raw or rhs.code});")
+                if rhs.var.stored and rhs.var.is_dummy:     # later uses of the dummy: the component
+                    self.moved[id(rhs.var)] = lhs
                 return
             raise Untranslatable("pointer-assignment:owned=>target")
         if lhs.var is not None and self.storage(lhs.var) != "ptr":
@@ -2808,9 +2882,9 @@ def i_loc(tr, n, pos, kw):
     i, iv = tr.cfg["int"], tr.cfg["ivec"]
     if x.rank == 2:
         name = tr.helper(n + "2", f"[](const auto& x_) {{ Eigen::Index r_, c_; x_.{fn}(&r_, &c_); "
-                                  f"return ({iv}(2) << r_ + 1, c_ + 1).finished(); }}")
+                                  f"return std::array<{i}, 2>{{static_cast<{i}>(r_) + 1, static_cast<{i}>(c_) + 1}}; }}")
         if name is not None:
-            return X(f"{name}({tr.matrix(x)})", 1, "integer")
+            return X(f"{name}({tr.matrix(x)})", 1, "integer", stdc=True)
         obj = f"({tr.matrix(x)})" if x.arr else par(x)
         return X(f"[&] {{ Eigen::Index r_, c_; {obj}.{fn}(&r_, &c_); "
                  f"return ({iv}(2) << r_ + 1, c_ + 1).finished(); }}()", 1, "integer")

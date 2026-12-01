@@ -55,6 +55,10 @@ class Var:
     empty_arrays = True          # class attribute: config optional_arrays == "empty"
     needs_eigen: bool = False    # rank-1 integer array used in a way that requires an Eigen vector
     int_vec: bool = False        # rank-1 integer array stored as std::vector<int>
+    fixed: str = None            # rank-1 integer array of an interface: "vec" (std::vector) / "eigen" (-W component)
+    arr_n: object = None         # std::vector<int> of constant size: std::array<int, N> (node of N)
+    stored: bool = False         # stored argument of a translated default binding / the component keeping it
+    stored_by: str = None        # component keeping a stored argument: the binding setting it (as spelled)
     unwrapped: str = None        # variable of an unwrapped wrapper type: name of the wrapped component
     companions: dict = None      # unwrapped variable: other components -> companion variables <name>_<comp>
     elem_uptr: bool = False      # array of an unwrapped type around an allocatable object: unique_ptr elements
@@ -611,6 +615,7 @@ class Program:
                         p.is_dtor, p.bind_name = True, "~"
         self.unwrap_types()
         self.mark_named_elements()
+        self.mark_stored()
         for m in self.modules.values():
             for t in m.types.values():
                 p = self.find_type(t.parent, m) if t.parent else None
@@ -668,6 +673,33 @@ class Program:
         for scope, cv in added:                 # companions: visible like the variable
             scope.setdefault(cv.name, cv)
 
+    def mark_stored(self):
+        """stored arguments (bindings.<b>.stored) of bindings with a Fortran default implementation (translated to
+        C++): the dummy and the components it is pointer-assigned to (this%c => dummy) own the wrapper
+        (std::unique_ptr, moved)"""
+        from fparser.two.utils import walk
+        for key, names in self.cfg["wrap_stored"].items():
+            tname, _, bname = key.partition("%")
+            for m in self.modules.values():
+                t = m.types.get(tname)
+                b = t.bindings.get(bname) if t is not None else None
+                p = m.procs.get(b.impl) if b is not None and not b.deferred else None
+                if p is None:
+                    continue
+                for a in names:
+                    v = p.vars.get(a)
+                    if v is None or v.base != "type" or v.rank:
+                        continue
+                    v.stored = True
+                    for pa in walk(p.node, F.Pointer_Assignment_Stmt):
+                        lhs, rhs = pa.items[0], pa.items[2]
+                        parts = [x for x in getattr(lhs, "items", ()) if not isinstance(x, str)]
+                        if cls(rhs) == "Name" and lname(rhs) == a and len(parts) == 2 and \
+                                all(cls(x) == "Name" for x in parts) and lname(parts[0]) == p.pass_arg:
+                            c = self.find_component(t, lname(parts[1]))
+                            if c is not None and c.base == "type" and not c.rank:
+                                c.stored, c.stored_by = True, b.spelling or b.name
+
     def mark_named_elements(self):
         """local rank-1 arrays of named_elements types (not dummies, not components)"""
         types = self.cfg.get("named_elements", {})
@@ -694,6 +726,40 @@ class Program:
         m = self.modules.get(modname)
         return m.spelling if m is not None and m.spelling else modname
 
+    @staticmethod
+    def const_extent(v, scopes):
+        """extent node of a rank-1 array with constant size (lower bound 1, upper bound a literal or a named
+        constant of the scopes), not a dummy / allocatable / pointer; else None"""
+        if v.rank != 1 or v.is_dummy or v.has("allocatable") or v.has("pointer") or not v.dims:
+            return None
+        lo, hi = v.dims[0]
+        if hi is None or (lo is not None and str(lo).strip() != "1"):
+            return None
+        if cls(hi) == "Int_Literal_Constant":
+            return hi
+        if cls(hi) == "Name":
+            c = next((s[lname(hi)] for s in scopes if lname(hi) in s), None)
+            return hi if c is not None and c.has("parameter") and c.rank == 0 else None
+        return None
+
+    @staticmethod
+    def passed_procedures(m):
+        """procedures of module m used as actual arguments or procedure pointer targets (their signature is fixed
+        by an interface)"""
+        from fparser.two.utils import walk
+        from fparser.two import Fortran2003 as F
+        names = set()
+        for lst in walk(m.node, (F.Actual_Arg_Spec_List, F.Section_Subscript_List)):
+            for a in lst.items:
+                a = a.items[1] if cls(a) == "Actual_Arg_Spec" else a
+                if cls(a) == "Name":
+                    names.add(lname(a))
+        for a in walk(m.node, (F.Actual_Arg_Spec, F.Pointer_Assignment_Stmt)):
+            x = a.items[1] if cls(a) == "Actual_Arg_Spec" else a.items[2]
+            if cls(x) == "Name":
+                names.add(lname(x))
+        return names & set(m.procs)
+
     def decide_int_vectors(self, translated):
         """after the analysis pass: integer arrays without Eigen-only uses become std::vector<int>; only for
         entities used inside their module: what other modules see (dummies / results of public procedures and of
@@ -701,34 +767,93 @@ class Program:
         so the choice does not depend on the callers of the run (same with -I)"""
         if self.cfg["int_arrays"] != "auto":
             return
+        scopes, exposed = [], []        # (variables, module); exposed: types other modules can see
         for m in self.modules.values():
             if m not in translated:             # -I modules: their interface; existing C++ code: Eigen vectors
-                scopes = [m.vars] + [t.comps for t in m.types.values()] + [p.vars for p in m.ifaces.values()] + \
-                    [p.vars for p in m.procs.values()]
+                scopes += [(sc, m) for sc in [m.vars] + [t.comps for t in m.types.values()] +
+                           [p.vars for p in m.ifaces.values()] + [p.vars for p in m.procs.values()]]
+                exposed += list(m.types.values())
             else:
                 public = {t.name for t in m.types.values() if m.is_public(t.name)}
+                exposed += [t for t in m.types.values() if t.name in public]
                 specifics = {s for g, names in m.generics.items() if m.is_public(g) for s in names}
-                scopes = [{n: v for n, v in m.vars.items() if m.is_public(n, v.access)}] + \
-                    [{n: v for n, v in t.comps.items() if (v.access == "public" if v.access else not t.private_comps)}
-                     for t in m.types.values() if t.name in public] + [p.vars for p in m.ifaces.values()]
+                passed = self.passed_procedures(m)
+                scopes += [({n: v for n, v in m.vars.items() if m.is_public(n, v.access)}, m)] + \
+                    [(p.vars, m) for p in m.ifaces.values()]
                 for p in m.procs.values():
                     t = self.find_type(p.method_of, m) if p.method_of else None
                     if p.external or (t is not None and self.polymorphic(t)) or m.is_public(p.name) or \
-                            p.name in specifics or p.method_of in public:      # fixed signatures
-                        scopes.append({a: p.vars[a] for a in p.args + [p.result] if a in p.vars})
-            for scope in scopes:
+                            p.name in specifics or p.method_of in public or p.name in passed:   # fixed signatures
+                        scopes.append(({a: p.vars[a] for a in p.args + [p.result] if a in p.vars}, m))
+        # types reachable from the interface (dummies, module variables, public components, parents) are seen by
+        # other modules as well, also when their names are private: their public / accessor components too
+        exposed += [t for sc, m in scopes for v in sc.values() if v.base == "type" and v.tname
+                    for t in [self.find_type(v.tname, m)] if t is not None]
+        seen = set()
+        while exposed:
+            t = exposed.pop()
+            if id(t) in seen:
+                continue
+            seen.add(id(t))
+            acc = self.cfg["accessors"].get(t.name, {})
+            comps = {n: v for n, v in t.comps.items()
+                     if (v.access == "public" if v.access else not t.private_comps) or n in acc or "*" in acc}
+            scopes.append((comps, t.module))
+            exposed += [u for v in comps.values() if v.base == "type" and v.tname
+                        for u in [self.find_type(v.tname, t.module)] if u is not None]
+            if t.parent and self.find_type(t.parent, t.module) is not None:
+                exposed.append(self.find_type(t.parent, t.module))
+        wrapped_comps = {id(v) for m in self.modules.values() if m.name in getattr(self, "wrapped", ())
+                         for t in m.types.values() for v in t.comps.values()}
+        for scope, _ in scopes:                 # interface: std::vector, components of wrapped types: Eigen::Map
+            for v in scope.values():
+                if v.base == "integer" and v.rank == 1:
+                    v.fixed = "eigen" if id(v) in wrapped_comps else "vec"
+        forced = self.cfg["int_array_types"]    # [map.int_arrays] "type%component": in every run the same
+        for m in self.modules.values():
+            for t in m.types.values():
+                for n, v in t.comps.items():
+                    kind = forced.get(f"{t.name}%{n}")
+                    if kind and v.base == "integer" and v.rank == 1 and id(v) not in wrapped_comps:
+                        v.fixed = kind
+        # arrays linked by argument passing / assignment get one type: a fixed one if the group has one
+        # (std::vector first), else Eigen if one of them is used in Eigen operations
+        parent = {}
+
+        def find(v):
+            while parent.get(id(v), v) is not v:
+                v = parent[id(v)]
+            return v
+        for a, b in self.links:
+            ra, rb = find(a), find(b)
+            if ra is not rb:
+                parent[id(ra)] = rb
+        arrays, consts = {}, {}         # consts: id(var) -> named constants visible in its scope
+        for m in self.modules.values():
+            procs = list(m.procs.values()) + list(m.ifaces.values())
+            procs += [q for p in procs for q in p.internal.values()]
+            for scope, names in [(m.vars, [m.vars])] + [(t.comps, [m.vars]) for t in m.types.values()] + \
+                    [(p.vars, [p.vars, getattr(p.host, "vars", {}), m.vars]) for p in procs]:
                 for v in scope.values():
-                    v.needs_eigen = True
-        changed = True
-        while changed:
-            changed = False
-            for a, b in self.links:
-                if a.needs_eigen != b.needs_eigen:
-                    a.needs_eigen = b.needs_eigen = changed = True
-        for m in translated:
-            for scope in [m.vars] + [t.comps for t in m.types.values()] + [p.vars for p in m.procs.values()]:
-                for v in scope.values():
-                    v.int_vec = v.base == "integer" and v.rank == 1 and not v.needs_eigen
+                    arrays[id(v)], consts[id(v)] = v, names
+        for a, b in self.links:
+            arrays[id(a)], arrays[id(b)] = a, b
+        groups = {}
+        for v in arrays.values():
+            if v.base == "integer" and v.rank == 1:
+                groups.setdefault(id(find(v)), []).append(v)
+        for members in groups.values():
+            fixed = {v.fixed for v in members if v.fixed}
+            kind = "vec" if "vec" in fixed else "eigen" if fixed or any(v.needs_eigen for v in members) else "vec"
+            sizes = [self.const_extent(v, consts.get(id(v), [])) for v in members] if self.cfg["std_array"] else \
+                [None] * len(members)
+            same = len({str(n) for n in sizes}) == 1 and sizes[0] is not None and "eigen" not in fixed
+            if same:                            # constant size (all linked arrays): std::array, Eigen uses via the view
+                kind = "vec"
+            for v, n in zip(members, sizes, strict=True):
+                v.int_vec = (v.fixed or kind) == "vec"
+                if v.int_vec and n is not None and (same or v.fixed):
+                    v.arr_n = n
 
     def visible(self, module):
         seen, todo = [], [module]

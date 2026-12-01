@@ -32,6 +32,7 @@ DEFAULTS = {
     "constant_map": {},
     "include_map": {},
     "name_headers": {},             # C++ name -> include, where the generated code uses the name
+    "int_array_types": {},          # "type%component" -> C++ type of a rank-1 integer array ([map.int_arrays])
     "kind_map": {"8": "double", "4": "float", "real64": "double", "real32": "float",
                  "int64": "std::int64_t", "int32": "std::int32_t"},
     "test_extensions": [".pf", ".pfunit"],
@@ -72,11 +73,11 @@ DEFAULTS = {
 # style file: section -> {key: internal key}
 STYLE_KEYS = {
     "names": {k: k for k in ("type_suffix", "type_case", "header_ext", "source_ext", "handle_member", "c_prefix",
-                             "c_real", "c_single_precision")},
+                             "c_real", "c_single_precision", "int_view", "int_copy")},
     "layout": {k: k for k in ("include_guard", "doxygen", "brace_style", "c_decl_width", "line_width",
                               "clang_format", "clang_format_style")},
     "types": {k: k for k in ("scalar", "vec", "mat", "ivec", "imat", "int")},
-    "conventions": {**{k: k for k in ("member_access", "optional_arrays", "array_args", "int_arrays",
+    "conventions": {**{k: k for k in ("member_access", "optional_arrays", "array_args", "int_arrays", "std_array",
                                       "eigen_placeholders", "gtest_assert", "gtest_eigen_near")},
                     "size_checks": "wrap_size_checks"},
     "members": {"member": "member_name", **{k: "member_" + k for k in ("getter_name", "setter_name", "getter",
@@ -108,7 +109,7 @@ SECTION_KEYS = {
     "map": {"kinds": ("kind_map", "update"), "constants": ("constant_map", "update"),
             "includes": ("include_map", "update"), "functions": ("function_map", "update"),
             "calls": ("call_templates", "update"), "interfaces": ("procedure_map", "update"),
-            "headers": ("name_headers", "update")},
+            "headers": ("name_headers", "update"), "int_arrays": ("int_array_types", "update")},
     "wrap": {"string_in": ("wrap_string_in", None), "string_out": ("wrap_string_out", None)},
 }
 TYPE_KEYS = {"cpp", "c_struct", "independent", "interop", "factory", "instance", "owned", "constants", "accessors",
@@ -137,6 +138,18 @@ def default_macros(prefix):
         calls[f"{low}_{name.lower()}"] = f'if ({{0:not}}) throw std::{exc}("{text}: {{0:notstr}}");'
         calls[f"{low}_{name.lower()}_msg"] = f"if ({{0:not}}) throw std::{exc}({{1}});"
     return macros, calls
+
+
+INT_ARRAY_TYPES = {"std::vector<int>": "vec", "Eigen::VectorXi": "eigen"}     # later e.g. Eigen::ArrayXi
+
+
+def int_array_type(name, value):
+    """[map.int_arrays] "type%component" = C++ type -> "vec" | "eigen" """
+    if "%" not in name:
+        raise SystemExit(f"f2cpp: [map.int_arrays] {name!r}: expected \"type%component\"")
+    if value.replace(" ", "") not in {k.replace(" ", "") for k in INT_ARRAY_TYPES}:
+        raise SystemExit(f"f2cpp: [map.int_arrays] {name} = {value!r}: supported: {', '.join(INT_ARRAY_TYPES)}")
+    return next(v for k, v in INT_ARRAY_TYPES.items() if k.replace(" ", "") == value.replace(" ", ""))
 
 
 def parse_accessor(entry):
@@ -314,6 +327,7 @@ def normalise(cfg):
         cfg["include_map"].setdefault(inc, "")
     # accessors: type -> {component | "*": (C++ name or None: style getter_name / setter_name, mode)}
     cfg["accessors"] = {k.lower(): dict(parse_accessor(e) for e in v) for k, v in cfg["accessors"].items()}
+    cfg["int_array_types"] = {k.replace(" ", "").lower(): int_array_type(k, v) for k, v in cfg["int_array_types"].items()}
     cfg["drop_args"] = [a.lower() for a in cfg["drop_args"]]
     # "component" or ["component", "metadata", ...]: the first replaces the variable, the others are companion
     # variables <variable>_<component>
@@ -377,6 +391,7 @@ def unused_entries(cfg, words, prog):
         entries += [(f"map.{sec}.{n}", [n]) for n in cfg[key]]
     entries += [(f"map.calls.{n}", [n]) for n, v in cfg["call_templates"].items() if calls.get(n) != v]
     entries += [(f"map.kinds.{n}", [n]) for n, v in cfg["kind_map"].items() if defaults["kind_map"].get(n) != v]
+    entries += [(f"map.int_arrays.{n}", n.split("%")) for n in cfg["int_array_types"]]
     res = []
     for label, names in dict(entries).items():
         if not all(seen(n) for n in names):
