@@ -1071,7 +1071,8 @@ def test_reverse_stored_argument_of_a_default_binding(tmp_path):
     base implementation first; run: lifetime under valgrind"""
     d, r = str(tmp_path), os.path.join(CORPUS, "reverse")
     srcs = [os.path.join(r, f) for f in ("counter_mod.F90", "step_counter_mod.F90", "model_mod.F90")]
-    base = '[types.Model_type]\ninterop = "cpp"\nbindings.setup.stored = ["counter"]\n'
+    base = '[types.Counter_type]\naccessors = ["count"]\n' \
+        '[types.Model_type]\ninterop = "cpp"\nbindings.setup.stored = ["counter"]\nconstants = ["maxSteps"]\n'
     (tmp_path / "p.toml").write_text(base)
     c = config.load([os.path.join(SUPPORT, "f2cpp.toml"), str(tmp_path / "p.toml")])
     translate([], c, str(tmp_path / "p"), wrap=srcs)
@@ -1082,16 +1083,22 @@ def test_reverse_stored_argument_of_a_default_binding(tmp_path):
            "  this->counter->step();  // the dummy after the pointer assignment: the component in C++\n}" in cpp
     (tmp_path / "x.toml").write_text(base + 'accessors = ["counter:ref"]\n')
     c = config.load([os.path.join(SUPPORT, "f2cpp.toml"), str(tmp_path / "x.toml")])
-    translate([], c, d, wrap=srcs)
+    report, _ = translate([], c, d, wrap=srcs)
     hpp, cpp, b = read((d,), "model_mod.hpp"), read((d,), "model_mod.cpp"), read((d,), "model_mod_c_binding.F90")
+    # constants: set by the C++ constructor, const getter (used by the translated default), copied to Fortran
+    assert "  explicit Model(int maxSteps);" in hpp and "  int maxSteps() const;" in hpp
+    assert "if (counter_->count() < maxSteps()) counter_->step();" in cpp and "x%maxSteps = x%c%maxSteps" in b
+    # components without C++ member (neither constants nor stored): reported, comment in the class
+    todo = report.files[srcs[2]]["todo"]
+    assert todo["reverse-component:Model_type%history"] == 1 and not [k for k in todo if "maxSteps" in k]
+    assert "  // TODO(f2cpp): component history: no C++ member; Fortran-only (constants: scalars only)\n" in hpp
     check = '    if (!counter_) throw std::logic_error("Model::counter: not set (call setup first)");\n'
     assert "  StepCounter& counter()\n  {\n" + check + "    return *counter_;\n  }\n" in hpp
     assert "  const StepCounter& counter() const\n  {\n" + check + "    return *counter_;\n  }\n" in hpp
     assert "#include <stdexcept>" in hpp
     assert "  std::unique_ptr<StepCounter> counter_;  //!< kept counter (owned wrapper in C++)" in \
         hpp.split("private:")[1] and "protected:" not in hpp
-    assert "{\n  counter_ = std::move(counter);\n  counter_->step();" in cpp and "void Model::track()\n{\n  " \
-        "counter_->step();\n}" in cpp
+    assert "{\n  counter_ = std::move(counter);\n  counter_->step();" in cpp
     assert "    this%c%setup_counter = project_Counter_setup(counter)      ! kept by the C++ object" in b
     assert "TODO" not in b and "TODO" not in cpp.split("void Model::setup(")[1]
     if not (shutil.which("gfortran") and shutil.which("g++") and os.path.isdir(EIGEN)):
@@ -1116,7 +1123,7 @@ contains
     call project_Model_wrap(make_cpp(), model)
     call model%setup(counter)                    ! C++: base setup (keeps, steps) + own step
     call model%run()                             ! C++: track
-    print '(i3)', counter%count
+    print '(2i3)', counter%count, model%maxSteps   ! the constant of the C++ constructor
     deallocate(model)                            ! the C++ object (its wrapper), then the handle
     deallocate(counter)
   end subroutine run_fortran
@@ -1128,6 +1135,7 @@ end module drv_mod
 class MyModel final : public project::Model
 {
 public:
+  MyModel() : Model(5) {}                   // the constant maxSteps (copied to the Fortran object)
   void setup(std::unique_ptr<project::StepCounter> counter) override
   {
     Model::setup(std::move(counter)); // first stage: the base keeps the counter
@@ -1173,4 +1181,4 @@ int main()
                                "step_counter_mod_c_binding", "model_mod_c_binding", "drv")]
     objs += [f"{m}_cxx.o" for m in ("counter_mod", "step_counter_mod", "model_mod", "run")]
     run(["g++"] + objs + ["-lgfortran", "-o", "m"], d)
-    assert run_exe(["./m"], d).split("\n")[:2] == ["Model::counter: not set (call setup first)", "  3"]
+    assert run_exe(["./m"], d).split("\n")[:2] == ["Model::counter: not set (call setup first)", "  3  5"]

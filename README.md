@@ -308,6 +308,9 @@ LinearThingFactory_type.instance = "linear"    # translated factories: global in
 - abstract C struct `project_AbstractThing`: one function pointer per binding (the struct is the first
   argument), `destroy`, `userData` (the implementation: C++ or Fortran object); for C++ objects set by the
   C++ constructor
+- other components of a reverse type (neither `constants` nor kept stored arguments) have no C++ member (the Fortran
+  object keeps its own copy): reported (`reverse-component:<type>%<component>`), a TODO comment in the C++ class,
+  naming the translated defaults that use them
 - `constants` (`[types.Thing_type] constants = ["stateSize"]`, real / integer / logical / character scalars, also inherited components;
   first in the C struct): C struct members set by the
   C++ constructor (`explicit Thing(int stateSize)`), const getters `stateSize()` (used by translated defaults),

@@ -20,7 +20,7 @@ owner rule for object arguments.
 """
 import re
 
-from .model import lname, items_of
+from .model import cls, lname, items_of
 from .translate import TODO
 from .config import subst
 
@@ -825,6 +825,35 @@ class ReverseMixin:
         used.add(name.lower())
         return name
 
+    def dropped_components(self, lt, consts, methods):
+        """components of a reverse type without C++ counterpart (neither constants nor kept stored arguments): the C++
+        object has no such member, the Fortran object keeps its own copy; reported (reverse-component:<type>%<name>),
+        with the translated defaults using them"""
+        from fparser.two.utils import walk
+        from fparser.two import Fortran2003 as F
+        const_names = {v.name for v, _ in consts}
+        users = {}                              # component -> translated default bindings using it
+        for bd, p, _ in methods:
+            if bd.deferred or p is None or p.node is None:
+                continue
+            for ref in walk(p.node, (F.Data_Ref, F.Data_Pointer_Object)):
+                parts = [x for x in ref.items if not isinstance(x, str)]
+                if len(parts) > 1 and cls(parts[0]) == "Name" and lname(parts[0]) == p.pass_arg:
+                    c = parts[1].items[0] if cls(parts[1]) == "Part_Ref" else parts[1]
+                    users.setdefault(lname(c), set()).add(bd.spelling)
+        res = []
+        for n, v in lt.comps.items():
+            if n in const_names or v.stored:
+                continue
+            self.report.add("todo", f"reverse-component:{lt.spelling or lt.name}%{v.cname}")
+            used = sorted(users.get(n, ()))
+            scalar = not v.rank and v.base in ("real", "integer", "logical", "character")
+            res.append(f"component {v.cname}: no C++ member" +
+                       (f", used by the translated {', '.join(used)} (does not compile)" if used else "") +
+                       ("; set once by the constructor: constants = [...] (copied to Fortran), else Fortran-only"
+                        if scalar else "; Fortran-only (constants: scalars only)"))
+        return res
+
     def reverse_types(self):
         return set(self.cfg["wrap_reverse"]) | set(self.cfg["wrap_reverse_factories"])
 
@@ -901,6 +930,8 @@ class ReverseMixin:
         hpp.emit(1, f"{cls}& operator=({cls}&&) = delete;  //!< no moves")
         all_methods = methods + cpp_only
         for line in const_todo:
+            hpp.emit(1, f"// {TODO}: {line}")
+        for line in self.dropped_components(lt, consts, all_methods):
             hpp.emit(1, f"// {TODO}: {line}")
         for v, k in consts:                     # constants: const getters (C struct)
             hpp.emit(0, "")

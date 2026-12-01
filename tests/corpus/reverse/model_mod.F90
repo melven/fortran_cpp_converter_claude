@@ -7,6 +7,8 @@ module model_mod
 
   type, abstract :: Model_type
     type(StepCounter_type), pointer :: counter => null()   !< kept counter (owned wrapper in C++)
+    integer :: maxSteps = 10                      !< limit of track (constant: set by the C++ constructor)
+    integer, allocatable :: history(:)            !< Fortran only (reported: no C++ member)
   contains
     procedure :: setup                            !< first stage: keeps the counter (stored); C++ calls it first
     procedure :: track                            !< steps the kept counter
@@ -33,7 +35,7 @@ contains
   !> steps the kept counter
   subroutine track(this)
     class(Model_type), intent(inout) :: this
-    call this%counter%step()
+    if (this%counter%count < this%maxSteps) call this%counter%step()
   end subroutine track
 
 end module model_mod
