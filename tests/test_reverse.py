@@ -1083,8 +1083,10 @@ def test_reverse_stored_argument_of_a_default_binding(tmp_path):
            "  this->counter->step();  // the dummy after the pointer assignment: the component in C++\n}" in cpp
     (tmp_path / "x.toml").write_text(base + 'accessors = ["counter:ref"]\n')
     c = config.load([os.path.join(SUPPORT, "f2cpp.toml"), str(tmp_path / "x.toml")])
-    report, _ = translate([], c, d, wrap=srcs)
+    report, _ = translate([os.path.join(r, "linear_model_mod.F90")], c, d, wrap=srcs)
     hpp, cpp, b = read((d,), "model_mod.hpp"), read((d,), "model_mod.cpp"), read((d,), "model_mod_c_binding.F90")
+    # a derived class (translated Fortran implementation): the private member only through the checking getter
+    assert "void LinearModel::run()\n{\n  counter().step();\n  track();\n}" in read((d,), "linear_model_mod.cpp")
     # constants: set by the C++ constructor, const getter (used by the translated default), copied to Fortran
     assert "  explicit Model(int maxSteps);" in hpp and "  int maxSteps() const;" in hpp
     assert "if (counter_->count() < maxSteps()) counter_->step();" in cpp and "x%maxSteps = x%c%maxSteps" in b
@@ -1175,6 +1177,7 @@ int main()
                      "drv.F90"]:
         run(ff + [f], d)
     gxx = ["g++", "-std=c++17", "-Wall", "-Werror", "-I.", "-I" + SUPPORT, "-I" + EIGEN, "-c"]
+    run(gxx + ["linear_model_mod.cpp", "-o", "linear_model_mod_cxx.o"], d)
     for f in ("counter_mod.cpp", "step_counter_mod.cpp", "model_mod.cpp", "run.cpp"):
         run(gxx + [f, "-o", f.replace(".cpp", "_cxx.o")], d)
     objs = [f"{m}.o" for m in ("counter_mod", "step_counter_mod", "model_mod", "counter_mod_c_binding",
