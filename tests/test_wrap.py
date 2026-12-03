@@ -82,7 +82,8 @@ def test_wrapped_module_end_to_end(tmp_path, translated):
     assert "    real(C_REAL), intent(in), target :: x(*)\n" in binding and "    real, pointer, contiguous :: x_f(:)\n" in binding
     assert "    x_f => empty_real\n    if (obj%n > 0) x_f => x(1:obj%n)\n    y_f => empty_real\n    if ((obj%n) > 0) y_f => y(1:(obj%n))\n" \
         "    call obj%apply(x_f, y_f, ierr)" in binding
-    assert "    a_2d(1:obj%n, 1:2) => empty_real\n    if ((obj%n) * (2) > 0) a_2d(1:obj%n, 1:2) => a(1:(obj%n) * (2))" \
+    assert "    if ((obj%n) * (2) > 0) then\n      a_2d(1:obj%n, 1:2) => a(1:(obj%n) * (2))\n    else\n" \
+        "      a_2d(1:obj%n, 1:2) => empty_real\n    end if" \
         in binding                          # zero size: the shape kept, never the C address (C may pass NULL)
     assert "    call obj%set_label(str_array_ptr_to_str(label), ierr)" in binding
     assert "  void apply(const vec& x, vec& y) const;" in hpp and "  //! spectral shift\n  scalar& shift();" in hpp
@@ -980,7 +981,8 @@ def test_wrapped_zero_size_arrays_from_c(tmp_path):
     b = read((d,), "zero_size_mod_c_binding.F90")
     assert "    real(C_REAL), target :: empty_real(0)      ! C callers may pass null pointers for zero-size arrays\n" in b
     assert "    x_f => empty_real\n    if (n > 0) x_f => x(1:n)\n" in b
-    assert "    a_2d(1:n, 1:3) => empty_real\n    if ((n) * (3) > 0) a_2d(1:n, 1:3) => a(1:(n) * (3))\n" in b
+    assert "    if ((n) * (3) > 0) then\n      a_2d(1:n, 1:3) => a(1:(n) * (3))\n    else\n      a_2d(1:n, 1:3) => empty_real\n" \
+        "    end if\n" in b                     # rank remapping onto the empty target only for size 0
     if not (shutil.which("gfortran") and shutil.which("g++") and os.path.isdir(EIGEN)):
         return
     (tmp_path / "drv.F90").write_text("""module drv_mod
@@ -1013,8 +1015,10 @@ int main()
   v.resize(0);                                         // data() == nullptr
   project_zs_fill(h, 0, nullptr);
   project_zs_fill(h, 0, v.data());
-  std::printf("%.1f %.1f %d\n", project_zs_total(h, nullptr, 0), project_zs_total(h, v.data(), 0),
-              project_zs_columns(h, 0, nullptr));
+  Eigen::MatrixXd a(2, 3);                             // not empty: no remapping onto the empty target
+  a.setZero();
+  std::printf("%.1f %.1f %d %d\n", project_zs_total(h, nullptr, 0), project_zs_total(h, v.data(), 0),
+              project_zs_columns(h, 0, nullptr), project_zs_columns(h, 2, a.data()));
   free_handle(h);
   return 0;
 }
@@ -1025,4 +1029,4 @@ int main()
         run(ff + [f], d)
     run(["g++", "-std=c++17", "-Wall", "-Werror", "-I.", "-I" + SUPPORT, "-I" + EIGEN, "-c", "run.cpp", "-o", "run_cxx.o"], d)
     run(["g++", "zero_size_mod.o", "zero_size_mod_c_binding.o", "drv.o", "run_cxx.o", "-lgfortran", "-o", "m"], d)
-    assert run_exe(["./m"], d).split("\n")[0] == "2.0 2.0 3"
+    assert run_exe(["./m"], d).split("\n")[0] == "2.0 2.0 3 3"

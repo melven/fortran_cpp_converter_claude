@@ -766,8 +766,10 @@ class WrapEmitter(ReverseMixin, ModuleEmitter):
                     decls.append(f"{self.f_type(v)}, intent({intent}), target :: {a}(*)")
                     decls.append(f"{self.fortran_decl(v)}, pointer, contiguous :: {a}_2d(:, :)")   # Fortran kind
                     empty, n = empty_target(v, self.f_type(v), decls), f"({dims[0]}) * ({dims[1]})"
-                    pre += [f"{a}_2d(1:{dims[0]}, 1:{dims[1]}) => {empty}",       # zero-size, the shape kept
-                            f"if ({n} > 0) {a}_2d(1:{dims[0]}, 1:{dims[1]}) => {a}(1:{n})"]
+                    shape = f"{a}_2d(1:{dims[0]}, 1:{dims[1]})"
+                    pre += [f"if ({n} > 0) then", f"  {shape} => {a}(1:{n})",   # rank remapping: the target must
+                            "else", f"  {shape} => {empty}",                   # have n1 * n2 elements
+                            "end if"]
                     call.append(f"{a}={a}_2d")
                 # C++: the C interface has no sizes -> out arrays get the size of the Fortran check,
                 # the others are checked before the call (the binding would read / write past the end)
